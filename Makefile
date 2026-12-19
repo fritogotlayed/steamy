@@ -1,0 +1,49 @@
+# Version metadata is injected at link time (the Go equivalent of the
+# original's scripts/gen-version.ts).
+VERSION ?= $(shell git describe --tags --dirty --always 2>/dev/null || echo dev)
+COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILT_AT := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+PKG := github.com/fritogotlayed/steamy/internal/version
+LDFLAGS := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT) -X $(PKG).BuiltAt=$(BUILT_AT)
+
+# CGO off gives fully static binaries that run on any Linux distro. (Only for
+# builds: the race detector in `make test` needs cgo.)
+GOBUILD := CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)'
+
+.PHONY: build build-all test cover lint fmt qa clean
+
+## build: build bin/steamy for this machine
+build:
+	$(GOBUILD) -o bin/steamy ./cmd/steamy
+
+## build-all: cross-compile the release binaries (same names as the Deno build,
+##            which its self-updater downloads)
+build-all:
+	GOOS=linux  GOARCH=amd64 $(GOBUILD) -o bin/steamy-linux-x86_64 ./cmd/steamy
+	GOOS=linux  GOARCH=arm64 $(GOBUILD) -o bin/steamy-linux-arm64  ./cmd/steamy
+	GOOS=darwin GOARCH=amd64 $(GOBUILD) -o bin/steamy-mac-x86_64   ./cmd/steamy
+	GOOS=darwin GOARCH=arm64 $(GOBUILD) -o bin/steamy-mac-arm64    ./cmd/steamy
+	GOOS=windows GOARCH=amd64 $(GOBUILD) -o bin/steamy-windows-x86_64.exe ./cmd/steamy
+	cd bin && sha256sum steamy-* > SHA256SUMS
+
+## test: run all tests with the race detector
+test:
+	go test -race ./...
+
+## cover: show test coverage per function
+cover:
+	go test -coverprofile=coverage.out ./... && go tool cover -func=coverage.out
+
+## lint: run golangci-lint (config in .golangci.yml)
+lint:
+	golangci-lint run ./...
+
+## fmt: format all code
+fmt:
+	golangci-lint fmt ./...
+
+## qa: everything CI should check
+qa: test lint
+
+clean:
+	rm -rf bin coverage.out

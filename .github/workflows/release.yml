@@ -8,23 +8,36 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: denoland/setup-deno@v2
+      - uses: actions/setup-go@v7
         with:
-          deno-version: v2.x
-      - run: deno task setup
-        env:
-          STEAMY_VERSION: ${{ github.ref_name }}
-      - run: deno task qa
-      - run: deno task build
-      - uses: softprops/action-gh-release@v2
+          go-version-file: go.mod
+      - run: go test -race ./...
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16
+      - run: make build-all VERSION=${{ github.ref_name }}
+      # The pre-Go (Deno) builds update themselves by downloading these exact
+      # asset names and running them with --version. Check that contract here
+      # so a release can never strand existing users.
+      - name: Check release assets
+        run: |
+          for f in steamy-linux-x86_64 steamy-linux-arm64 steamy-mac-x86_64 steamy-mac-arm64 steamy-windows-x86_64.exe SHA256SUMS; do
+            test -s "bin/$f" || { echo "missing bin/$f"; exit 1; }
+          done
+          ./bin/steamy-linux-x86_64 --version | grep -F "${{ github.ref_name }}"
+      - uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
+          # Tags like v0.2.0-rc1 become pre-releases, which /releases/latest
+          # (and so every installed steamy's updater) ignores.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             bin/steamy-linux-x86_64
             bin/steamy-linux-arm64
             bin/steamy-mac-x86_64
             bin/steamy-mac-arm64
             bin/steamy-windows-x86_64.exe
+            bin/SHA256SUMS

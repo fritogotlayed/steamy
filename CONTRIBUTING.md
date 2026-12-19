@@ -3,8 +3,8 @@
 Thank you for contributing to the project! Your reviews are invaluable in ensuring the fixes and features you review
 work as intended. We appreciate your time and effort in helping us improve the project.
 
-- `deno task build` - This commands will create a directory `bin` at the root of the project with binaries for linux, mac, and windows.
-- `ln -s /path/to/source/project/bin/steamy-linux-x86_64 $HOME/.bin/steamy` - This will create a symlink to the binary in your `.bin` directory.
+- `make build` - Builds `bin/steamy` for your machine.
+- `install -m 755 bin/steamy ~/.local/bin/steamy-dev` - Installs it next to your regular `steamy` so you can compare.
 
 When reviewing pull requests, please ensure that:
 
@@ -24,9 +24,25 @@ A quick checklist for reviewing pull requests:
 
 ### Development
 
-1. `deno install` - Install the dependencies for the CLI.
-2. `deno task setup` - This will generate a version.ts file that is required for the CLI to run.
+Install [Go](https://go.dev/dl/) (the version in `go.mod` or newer) and
+[golangci-lint](https://golangci-lint.run/) v2.
 
-To test the CLI locally:
+| Task | Command |
+|---|---|
+| Run locally | `go run ./cmd/steamy [command] <args>` |
+| Build | `make build` |
+| All tests (race detector) | `make test` |
+| One package's tests | `go test ./internal/ini/` |
+| Lint | `make lint` |
+| Format | `make fmt` |
+| Everything CI checks | `make qa` |
+| Release binaries | `make build-all` |
 
-- `deno run -A ./src/main.ts [command] <args>` -- This runs the CLI locally with a JIT compiled binary.
+Conventions:
+
+- Tests sit next to the code (`foo_test.go`) and use only the standard `testing` package.
+- Tests must never touch real Steam or game files: build fixtures under `t.TempDir()`.
+- User-facing failures return an `*apperr.Error` with a code and, where useful, a hint.
+- Commands get their dependencies (output, prompts, HTTP, running programs) from `cli.App`, so tests can pass fakes.
+
+See the layout in the README and the design notes in PORTING_NOTES.md.

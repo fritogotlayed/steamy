@@ -1,0 +1,445 @@
+package steam
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+)
+
+// write creates a file (and its parent directories) under a test temp dir.
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mkdir(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func manifest(appID, name, installDir string) string {
+	return "\"AppState\"\n{\n\t\"appid\"\t\t\"" + appID + "\"\n\t\"name\"\t\t\"" + name +
+		"\"\n\t\"installdir\"\t\t\"" + installDir + "\"\n\t\"StateFlags\"\t\t\"4\"\n}\n"
+}
+
+// resolved returns path with symlinks resolved (t.TempDir can itself sit
+// behind a symlink on some systems).
+func resolved(t *testing.T, path string) string {
+	t.Helper()
+	r, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestDetectNativeOnly(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".local", "share", "Steam")
+	mkdir(t, filepath.Join(root, "steamapps"))
+	// The usual ~/.steam/steam symlink must not produce a second install.
+	mkdir(t, filepath.Join(home, ".steam"))
+	if err := os.Symlink(root, filepath.Join(home, ".steam", "steam")); err != nil {
+		t.Fatal(err)
+	}
+
+	got := Detect(home)
+	want := []Install{{Kind: Native, Root: resolved(t, root)}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Detect() = %+v, want %+v", got, want)
+	}
+}
+
+func TestDetectFlatpakOnly(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".var", "app", FlatpakAppID, ".local", "share", "Steam")
+	mkdir(t, filepath.Join(root, "steamapps"))
+
+	got := Detect(home)
+	want := []Install{{Kind: Flatpak, Root: resolved(t, root)}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Detect() = %+v, want %+v", got, want)
+	}
+}
+
+func TestDetectSymlinkIntoFlatpakCountsAsFlatpak(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".var", "app", FlatpakAppID, ".local", "share", "Steam")
+	mkdir(t, filepath.Join(root, "steamapps"))
+	mkdir(t, filepath.Join(home, ".steam"))
+	if err := os.Symlink(root, filepath.Join(home, ".steam", "steam")); err != nil {
+		t.Fatal(err)
+	}
+	got := Detect(home)
+	if len(got) != 1 || got[0].Kind != Flatpak {
+		t.Errorf("Detect() = %+v, want one flatpak install", got)
+	}
+}
+
+func TestDetectNothing(t *testing.T) {
+	if got := Detect(t.TempDir()); len(got) != 0 {
+		t.Errorf("Detect() = %+v, want none", got)
+	}
+}
+
+func bothInstalls(t *testing.T) (home, native, flatpak string) {
+	t.Helper()
+	home = t.TempDir()
+	native = filepath.Join(home, ".local", "share", "Steam")
+	flatpak = filepath.Join(home, ".var", "app", FlatpakAppID, ".local", "share", "Steam")
+	write(t, filepath.Join(native, "config", "config.vdf"), `"InstallConfigStore" {}`)
+	write(t, filepath.Join(flatpak, "config", "config.vdf"), `"InstallConfigStore" {}`)
+	mkdir(t, filepath.Join(native, "steamapps"))
+	mkdir(t, filepath.Join(flatpak, "steamapps"))
+	return home, resolved(t, native), resolved(t, flatpak)
+}
+
+func TestLocatePrefersMostRecentlyUsed(t *testing.T) {
+	home, native, flatpak := bothInstalls(t)
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(filepath.Join(native, "config", "config.vdf"), old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	in, all, err := Locator{Home: home, Preference: PreferAuto}.Locate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Root != flatpak || in.Kind != Flatpak {
+		t.Errorf("Locate() = %+v, want the flatpak install", in)
+	}
+	if len(all) != 2 {
+		t.Errorf("Locate() found %d installs, want 2", len(all))
+	}
+
+	in, _, err = Locator{Home: home, Preference: PreferNative}.Locate()
+	if err != nil || in.Root != native {
+		t.Errorf("Locate(native) = %+v, %v; want %s", in, err, native)
+	}
+}
+
+func TestLocateExplicitRoot(t *testing.T) {
+	home, native, _ := bothInstalls(t)
+	in, _, err := Locator{Home: home, RootEnv: native, Preference: PreferFlatpak}.Locate()
+	if err != nil || in.Root != native {
+		t.Errorf("Locate() = %+v, %v; want explicit root %s", in, err, native)
+	}
+
+	_, _, err = Locator{Home: home, RootEnv: filepath.Join(home, "nope")}.Locate()
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("Locate(bad root) error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestLocateMissingPreference(t *testing.T) {
+	home := t.TempDir()
+	mkdir(t, filepath.Join(home, ".local", "share", "Steam", "steamapps"))
+	_, _, err := Locator{Home: home, Preference: PreferFlatpak}.Locate()
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("Locate(flatpak) error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestParsePreference(t *testing.T) {
+	tests := []struct {
+		in   string
+		want Preference
+	}{{"", PreferAuto}, {"AUTO", PreferAuto}, {"native", PreferNative}, {" flatpak ", PreferFlatpak}}
+	for _, tt := range tests {
+		if got, err := ParsePreference(tt.in); err != nil || got != tt.want {
+			t.Errorf("ParsePreference(%q) = %q, %v; want %q", tt.in, got, err, tt.want)
+		}
+	}
+	if _, err := ParsePreference("snap"); err == nil {
+		t.Error("ParsePreference(snap) expected an error")
+	}
+}
+
+// fakeSteam builds a root with two extra libraries (one missing) and returns
+// the install and the second library's path.
+func fakeSteam(t *testing.T) (Install, string) {
+	t.Helper()
+	base := t.TempDir()
+	root := filepath.Join(base, "Steam")
+	lib2 := filepath.Join(base, "Games")
+	mkdir(t, filepath.Join(lib2, "steamapps"))
+	write(t, filepath.Join(root, "steamapps", "libraryfolders.vdf"), `"libraryfolders"
+{
+	"0"
+	{
+		"path"		"`+root+`"
+		"apps" { "1" "2" }
+	}
+	"2"
+	{
+		"path"		"`+filepath.Join(base, "unplugged")+`"
+	}
+	"1"
+	{
+		"path"		"`+lib2+`"
+	}
+}`)
+	write(t, filepath.Join(root, "steamapps", "appmanifest_1174180.acf"), manifest("1174180", "Red Dead Redemption 2", "Red Dead Redemption 2"))
+	write(t, filepath.Join(root, "steamapps", "appmanifest_99.acf"), "this is not { valid")
+	write(t, filepath.Join(root, "steamapps", "notes.acf"), manifest("1", "Not a manifest name", "x"))
+	write(t, filepath.Join(lib2, "steamapps", "appmanifest_427410.acf"), manifest("427410", "Abiotic Factor", "AbioticFactor"))
+	return Install{Kind: Native, Root: resolved(t, root)}, resolved(t, lib2)
+}
+
+func TestLibraries(t *testing.T) {
+	in, lib2 := fakeSteam(t)
+	libs, err := in.Libraries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Library{{Path: in.Root}, {Path: lib2}}
+	if !reflect.DeepEqual(libs, want) {
+		t.Errorf("Libraries() = %+v, want %+v", libs, want)
+	}
+}
+
+func TestLibrariesLegacyFormatAndMissingFile(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "Steam")
+	other := filepath.Join(base, "Other")
+	mkdir(t, filepath.Join(root, "steamapps"))
+	mkdir(t, filepath.Join(other, "steamapps"))
+	in := Install{Root: resolved(t, root)}
+
+	libs, err := in.Libraries()
+	if err != nil || len(libs) != 1 {
+		t.Fatalf("Libraries() without libraryfolders.vdf = %+v, %v", libs, err)
+	}
+
+	write(t, filepath.Join(root, "steamapps", "libraryfolders.vdf"),
+		`"LibraryFolders" { "TimeNextStatsReport" "123" "contentstatsid" "-1" "1" "`+other+`" }`)
+	libs, err = in.Libraries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(libs) != 2 || libs[1].Path != resolved(t, other) {
+		t.Errorf("Libraries() legacy = %+v", libs)
+	}
+}
+
+func TestScanAppsAcrossLibraries(t *testing.T) {
+	in, lib2 := fakeSteam(t)
+	libs, _ := in.Libraries()
+	var warnings []error
+	apps, err := ScanApps(libs, func(err error) { warnings = append(warnings, err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apps) != 2 {
+		t.Fatalf("ScanApps() = %+v, want 2 apps", apps)
+	}
+	if len(warnings) != 1 {
+		t.Errorf("warnings = %v, want one for the corrupt manifest", warnings)
+	}
+	af, ok := FindByID(apps, "427410")
+	if !ok {
+		t.Fatal("Abiotic Factor not found")
+	}
+	if want := filepath.Join(lib2, "steamapps", "common", "AbioticFactor"); af.InstallPath() != want {
+		t.Errorf("InstallPath() = %s, want %s", af.InstallPath(), want)
+	}
+	if want := filepath.Join(lib2, "steamapps", "compatdata", "427410"); af.CompatDataPath() != want {
+		t.Errorf("CompatDataPath() = %s, want %s", af.CompatDataPath(), want)
+	}
+}
+
+func TestScanAppsMainLibraryUnreadable(t *testing.T) {
+	_, err := ScanApps([]Library{{Path: filepath.Join(t.TempDir(), "gone")}}, nil)
+	if err == nil {
+		t.Error("ScanApps() expected an error for a missing main library")
+	}
+}
+
+// Ported from match.test.ts: case-insensitive substring match.
+func TestMatchByName(t *testing.T) {
+	apps := []App{{AppID: "123", Name: "The Witcher 3"}, {AppID: "456", Name: "Cyberpunk 2077"}, {AppID: "789", Name: "Witcher 2"}}
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{"witcher 3", []string{"123"}},
+		{"CYBER", []string{"456"}},
+		{"witcher", []string{"123", "789"}},
+		{"portal", nil},
+		{"  ", nil},
+	}
+	for _, tt := range tests {
+		var got []string
+		for _, a := range MatchByName(apps, tt.query) {
+			got = append(got, a.AppID)
+		}
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("MatchByName(%q) = %v, want %v", tt.query, got, tt.want)
+		}
+	}
+}
+
+func TestFindCompatData(t *testing.T) {
+	in, lib2 := fakeSteam(t)
+	libs, _ := in.Libraries()
+	apps, _ := ScanApps(libs, nil)
+	mkdir(t, filepath.Join(lib2, "steamapps", "compatdata", "427410"))
+	mkdir(t, filepath.Join(lib2, "steamapps", "compatdata", "555"))
+
+	if p, err := FindCompatData(libs, apps, "427410"); err != nil || p != filepath.Join(lib2, "steamapps", "compatdata", "427410") {
+		t.Errorf("FindCompatData(known) = %s, %v", p, err)
+	}
+	// Not installed, but a prefix exists in some library.
+	if p, err := FindCompatData(libs, apps, "555"); err != nil || p != filepath.Join(lib2, "steamapps", "compatdata", "555") {
+		t.Errorf("FindCompatData(unknown) = %s, %v", p, err)
+	}
+	if _, err := FindCompatData(libs, apps, "1174180"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("FindCompatData(no prefix) error = %v, want ErrNotExist", err)
+	}
+}
+
+// Ported from proton.test.ts (getCompatToolMappings).
+func TestCompatToolMappings(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "config", "config.vdf"), `"InstallConfigStore"
+{
+	"Software"
+	{
+		"valve"
+		{
+			"Steam"
+			{
+				"CompatToolMapping"
+				{
+					"0" { "name" "GE-Proton11-1" "config" "" "priority" "75" }
+					"12345" { "name" "proton-8.0" "config" "" "priority" "250" }
+					"99999" { "name" "GE-Proton9-2" }
+					"777" { "name" "" }
+				}
+			}
+		}
+	}
+}`)
+	got, err := Install{Root: root}.CompatToolMappings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"0": "GE-Proton11-1", "12345": "proton-8.0", "99999": "GE-Proton9-2"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("CompatToolMappings() = %v, want %v", got, want)
+	}
+}
+
+func TestCompatToolMappingsNoSection(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "config", "config.vdf"), `"InstallConfigStore" { "Software" {} }`)
+	got, err := Install{Root: root}.CompatToolMappings()
+	if err != nil || len(got) != 0 {
+		t.Errorf("CompatToolMappings() = %v, %v; want empty", got, err)
+	}
+	if _, err := (Install{Root: t.TempDir()}).CompatToolMappings(); err == nil {
+		t.Error("CompatToolMappings() expected an error without config.vdf")
+	}
+}
+
+// Ported from proton.test.ts (getInstalledProtonVersions).
+func TestInstalledCompatTools(t *testing.T) {
+	dir := t.TempDir()
+	mkdir(t, filepath.Join(dir, "Proton-9.0"))
+	mkdir(t, filepath.Join(dir, "LegacyRuntime"))
+	write(t, filepath.Join(dir, "stray-file.tar.gz"), "x")
+	write(t, filepath.Join(dir, "GE-Proton11-11-x86_64", "compatibilitytool.vdf"), `"compatibilitytools"
+{
+  "compat_tools"
+  {
+    "GE-Proton11-11" // Internal name of this tool
+    {
+      "install_path" "."
+    }
+  }
+}`)
+
+	tools, err := InstalledCompatTools(dir, IgnoredToolDirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	for _, tool := range tools {
+		dirs = append(dirs, tool.Dir)
+	}
+	if want := []string{"GE-Proton11-11-x86_64", "Proton-9.0"}; !reflect.DeepEqual(dirs, want) {
+		t.Errorf("dirs = %v, want %v", dirs, want)
+	}
+	if !tools[0].Matches("GE-Proton11-11") || !tools[0].Matches("GE-Proton11-11-x86_64") {
+		t.Errorf("tool should match both its internal and directory name: %+v", tools[0])
+	}
+
+	all, _ := InstalledCompatTools(dir, nil)
+	if len(all) != 3 {
+		t.Errorf("with no ignore list got %d tools, want 3", len(all))
+	}
+}
+
+func TestInstalledCompatToolsMissingDir(t *testing.T) {
+	tools, err := InstalledCompatTools(filepath.Join(t.TempDir(), "compatibilitytools.d"), nil)
+	if err != nil || tools != nil {
+		t.Errorf("InstalledCompatTools(missing) = %v, %v; want nil, nil", tools, err)
+	}
+}
+
+// Ported from proton.test.ts (getProtonMappings / getUnusedProtonVersions),
+// plus the global-default case the original missed.
+func TestToolUsagesAndUnused(t *testing.T) {
+	apps := []App{{AppID: "1", Name: "Game A"}, {AppID: "2", Name: "Game B"}, {AppID: "3", Name: "Game C"}}
+	mappings := map[string]string{"0": "GE-Default", "1": "Proton-8.0", "3": "Proton-8.0", "404": "Proton-6.0"}
+
+	usages := ToolUsages(apps, mappings)
+	if len(usages) != 4 || usages[0].AppID != "0" {
+		t.Fatalf("ToolUsages() = %+v", usages)
+	}
+
+	tools := []CompatTool{{Dir: "Proton-8.0"}, {Dir: "Proton-7.0"}, {Dir: "GE-Default"}, {Dir: "Proton-6.0"}}
+	var unused []string
+	for _, tool := range UnusedTools(tools, usages) {
+		unused = append(unused, tool.Dir)
+	}
+	// Proton-6.0 is only mapped by an app that is no longer installed.
+	if want := []string{"Proton-7.0", "Proton-6.0"}; !reflect.DeepEqual(unused, want) {
+		t.Errorf("UnusedTools() = %v, want %v", unused, want)
+	}
+
+	users := UsersOf(tools[0], usages)
+	if len(users) != 2 || users[0].Name != "Game A" || users[1].Name != "Game C" {
+		t.Errorf("UsersOf(Proton-8.0) = %+v", users)
+	}
+}
+
+func TestDirSizeAndHumanSize(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "a"), "12345")
+	write(t, filepath.Join(dir, "sub", "b"), "123")
+	if err := os.Symlink(filepath.Join(dir, "a"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	size, err := DirSize(dir)
+	if err != nil || size != 8 {
+		t.Errorf("DirSize() = %d, %v; want 8", size, err)
+	}
+
+	for in, want := range map[int64]string{0: "0.00 B", 1024: "1024.00 B", 1536: "1.50 KB", 5 << 30: "5.00 GB"} {
+		if got := HumanSize(in); got != want {
+			t.Errorf("HumanSize(%d) = %s, want %s", in, got, want)
+		}
+	}
+}
