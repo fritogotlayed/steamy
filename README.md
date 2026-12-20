@@ -1,103 +1,122 @@
 # Steamy
 
-Welcoming to Steamy! Steamy started as a CLI wrapper for Steam that makes launching games from the terminal easy. From
-there, it has grown into a more general purpose CLI wrapper for Steam, Proton, and other game related utilities. The
-project is maintained by volunteers and contributions are welcome!
+Steamy started as a CLI wrapper for Steam that makes launching games from the
+terminal easy. It has grown into a general-purpose helper for Steam, Proton and
+other game-related chores: launch games, open Proton prefixes, apply game
+tweaks and manage Proton GE versions.
 
-## Getting Started
+It works with both a **native** Steam install (`~/.steam/steam`,
+`~/.local/share/Steam`) and the **flatpak** one
+(`~/.var/app/com.valvesoftware.Steam/...`), and finds games in **every Steam
+library**, not only the main one.
 
-`steamy` - shows help
+Steamy is written in Go. Versions up to v0.1.x were written in Deno/TypeScript;
+`steamy update` moves an existing install to the Go build.
 
-`steamy launch <name>` - launches a game if a single result was found
+## Installation
 
-`steamy launch ascent -a 979690` - launches the ascent game assuming the user
-has both the game and soundtrack "installed"
+Download the binary for your platform from the
+[releases page](https://github.com/fritogotlayed/steamy/releases), rename it to
+`steamy`, make it executable and put it on your `PATH`:
 
-`steamy proton list` - lists all proton versions installed and their associated games
-
-`steamy proton prune` - removes all proton versions that are not associated with any games
-
-`steamy proton download` - checks for and downloads the latest version of GE proton
-
-`steamy update` - updates steamy to the latest release
-
-### Installation from locally compiled binary
-
-#### Linux
-It is suggested to use the pre-compiled binary for the best experience. This assumes you have a `.bin` directory
-in your home directory and that the directory is in your `$PATH`. You can download the binary from the
-[releases page](https://github.com/fritogotlayed/steamy/releases). Once downloaded, you can either symlink the binary
-to your `$PATH` or add the file to your `.bin` directory. Remember to rename the file to `steamy` and make it executable!
-
-Ex: `ln -s /path/to/steamy-linux-x86_64 $HOME/.bin/steamy`
-
-Alternatively, you can compile the binary yourself if you have [deno](https://deno.land/) installed. It is recommended
-to use the latest stable version of deno. If you plan on contributing to the project, please ensure you have read the
-[CONTRIBUTING.md](https://github.com/fritogotlayed/steamy/blob/main/CONTRIBUTING.md) file.
-
-### Update Notifications
-
-Steamy will periodically check for new versions and display a notification after commands when an update is available.
-To suppress this, set the environment variable `STEAMY_NO_UPDATE_CHECK=1`.
-
-### Uninstallation
-
-- `rm $HOME/.bin/steamy` - This will remove the symlink to the binary or the binary itself depending on how you installed it.
-
-## Usage Examples
-
-### Getting in-line help
-
-`steamy --help` - displays the help menu for the CLI
-
-```terminaloutput
-~ ❯❯❯ steamy --help
-
-Usage:   steamy <sub-command> [OPTIONS]
-Version: v0.1.4-1-geba06bc (eba06bc) built at 2025-12-10T22:06:19.028Z
-
-Description:
-
-  Steam CLI wrapper to make launching games from terminal easy
-
-Options:
-
-  -h, --help     - Show this help.
-  -V, --version  - Show the version number for this program.
-
-Commands:
-
-  openPrefix, open-prefix  <name...>  - Open the prefix folder
-  launch                   <name...>  - Attempts to launch a steam game by name
-  gameTweaks, game-tweaks  <name...>  - Tweaks for a specific games
-  proton                              - Helpers to manage Proton versions
-  update                              - Update steamy to the latest version
+```bash
+install -m 755 steamy-linux-x86_64 ~/.local/bin/steamy
 ```
 
-`steamy <command> --help` - displays the help menu for a specific command
+Each release includes a `SHA256SUMS` file to verify the download. Once
+installed, `steamy update` keeps it current, and replaces the binary where it
+is.
 
-```terminaloutput
-~ ❯❯❯ steamy gameTweaks --help
+On an immutable distro with distrobox (Fedora Atomic, Bazzite, ...), install it
+on the host: Steam, `flatpak` and `xdg-open` all live there.
 
-Usage:   steamy gameTweaks <name...>
-Version: v0.1.4-1-geba06bc (eba06bc) built at 2025-12-10T22:06:19.028Z
+### Building from source
 
-Description:
+Requires Go (see `go.mod` for the version).
 
-  Tweaks for a specific games
-
-Options:
-
-  -h, --help              - Show this help.
-  -v, --verbose           - Show verbose output
-  -a, --appId    <appId>  - The AppId to use when filtering by name is ambiguous
+```bash
+make build        # bin/steamy
+make test         # tests with the race detector
+make lint         # golangci-lint
+make build-all    # all release binaries
 ```
 
-### Using game tweaks
+### Update notifications
 
-Currently there is not a list of tweaks available. To see the available tweaks for a game, run `steamy gameTweaks <name>`.
-The name can be a partial match and will return all games that match the partial name. For example,
-`steamy gameTweaks ascent` will return all games that have "Ascent" in their name. A game tweak selector is then launched
-for you to select the tweak they want to apply. This list is specific to the game so your experience may vary.
+Steamy checks for a new release at most once a day and mentions it after a
+command finishes. Set `STEAMY_NO_UPDATE_CHECK=1` to turn this off. Local
+builds (`make build`, `go build`) report version `dev` and never check.
 
-For example, if we wanted to apply the a tweak for the game "Red Dead Redemption 2" we can run: `steamy gameTweaks red dead`
+## Usage
+
+Same commands and flags as the original:
+
+| Command | What it does |
+|---|---|
+| `steamy launch <name>` | Launch a game if the name matches one installed game |
+| `steamy launch ascent -a 979690` | Pick a game by AppId when the name is ambiguous |
+| `steamy openPrefix <name>` | Open the game's Proton prefix (`open-prefix` works too) |
+| `steamy gameTweaks <name>` | Game-specific tweaks (`game-tweaks` works too) |
+| `steamy proton list` | Installed Proton versions and the games using them |
+| `steamy proton prune` | Remove Proton versions no game uses |
+| `steamy proton download` | Install the latest GE-Proton |
+| `steamy update` | Update steamy to the latest release |
+
+Every command accepts `-v/--verbose`. `-V/--version` prints the version.
+
+### Choosing a Steam install
+
+By default steamy picks the install Steam last ran from. Override it with:
+
+- `--steam native|flatpak|auto`, or `STEAMY_STEAM_INSTALL=...`
+- `STEAMY_STEAM_ROOT=/path/to/Steam` for a non-standard location
+
+`--verbose` shows which install and libraries were used.
+
+### Game tweaks
+
+- **Red Dead Redemption 2** (1174180): toggle a private multiplayer lobby
+  shared by everyone using the same code word (`x64/data/startup.meta`).
+- **Abiotic Factor** (427410): toggle anti-aliasing in the prefix's
+  `Settings.ini`. The original file is backed up as
+  `Settings.ini.bak.<timestamp>` before every change.
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `STEAMY_NO_UPDATE_CHECK=1` | Don't check for new steamy versions |
+| `STEAMY_STEAM_INSTALL` | `native`, `flatpak` or `auto` |
+| `STEAMY_STEAM_ROOT` | Explicit Steam root directory |
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 1 | Other error |
+| 2 | Steam not found (or not running, for `launch`), or a usage error such as an unknown command or flag |
+| 3 | Game name is ambiguous |
+| 4 | Unsupported OS |
+| 5 | Game (or its Proton prefix) not found |
+| 6 | External tool or download failed |
+
+## Layout
+
+```
+cmd/steamy/          main package: just calls cli.Main
+internal/cli/        cobra commands
+internal/steam/      Steam installs, libraries, app manifests, compat tools
+internal/vdf/        Valve KeyValues (.vdf/.acf) parser
+internal/ini/        formatting-preserving INI editing
+internal/tweaks/     per-game tweaks
+internal/release/    GitHub releases client, downloads, Proton asset selection
+internal/selfupdate/ version comparison, update check cache, binary replacement
+internal/ui/         spinner, tables, prompts
+internal/apperr/     user-facing errors and exit codes
+internal/logx/       info/debug logging that honours --verbose
+internal/version/    build metadata injected by the Makefile
+```
+
+See [PORTING_NOTES.md](PORTING_NOTES.md) for the design decisions behind the
+Go rewrite and the issues it fixed relative to the Deno version, and
+[CONTRIBUTING.md](CONTRIBUTING.md) to help out.

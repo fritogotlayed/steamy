@@ -1,0 +1,32 @@
+version: "2"
+
+linters:
+  enable:
+    - errorlint     # use errors.Is/As instead of == and type assertions
+    - gocritic      # broad set of style and correctness checks
+    - gosec         # security-sensitive patterns
+    - misspell
+    - revive        # successor of golint: naming and doc conventions
+    - unconvert
+    - unparam
+    - nolintlint
+  settings:
+    gosec:
+      excludes:
+        - G204 # we run subprocesses (steam, tar, xdg-open) with argument lists by design
+        - G304 # reading files from computed paths is the whole job of this tool
+        - G301 # 0755 directories match what Steam itself creates
+        - G302 # 0644 files match what the games write
+        - G306 # same as G302, for os.WriteFile
+        - G703 # paths come from the user's own Steam setup, not from untrusted input
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters: [gosec, unparam]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

@@ -7,13 +7,13 @@ on:
 jobs:
   Pull-Request-Checks:
     runs-on: ubuntu-latest
-
     steps:
-      - uses: actions/checkout@v3
-      - name: Use Deno v2.x
-        uses: denoland/setup-deno@v2
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          deno-version: v2.x
-      - run: deno task setup
-      - run: deno lint
-      - run: deno fmt --check
+          go-version-file: go.mod
+      - run: go test -race ./...
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16
+      - run: make build-all
