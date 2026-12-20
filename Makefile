@@ -11,7 +11,7 @@ LDFLAGS := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT) -X $(PK
 # builds: the race detector in `make test` needs cgo.)
 GOBUILD := CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)'
 
-.PHONY: build build-all test cover lint fmt qa clean
+.PHONY: build build-all install test cover lint fmt qa clean
 
 ## build: build bin/steamy for this machine
 build:
@@ -26,6 +26,13 @@ build-all:
 	GOOS=darwin GOARCH=arm64 $(GOBUILD) -o bin/steamy-mac-arm64    ./cmd/steamy
 	GOOS=windows GOARCH=amd64 $(GOBUILD) -o bin/steamy-windows-x86_64.exe ./cmd/steamy
 	cd bin && sha256sum steamy-* > SHA256SUMS
+
+## install: build bin/steamy and install it to $(BINDIR) (default ~/.local/bin)
+PREFIX ?= $(HOME)/.local
+BINDIR ?= $(PREFIX)/bin
+install: build
+	install -D -m 755 bin/steamy $(BINDIR)/steamy
+	@echo "Installed $$($(BINDIR)/steamy --version) to $(BINDIR)/steamy"
 
 ## test: run all tests with the race detector
 test:

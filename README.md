@@ -39,7 +39,14 @@ make build        # bin/steamy
 make test         # tests with the race detector
 make lint         # golangci-lint
 make build-all    # all release binaries
+make install      # build and install to ~/.local/bin/steamy
 ```
+
+`make install` is the quick way to try unreleased changes: it overwrites your
+installed `steamy` with a build of the current checkout. Install somewhere
+else with `make install BINDIR=/some/dir` (or `PREFIX=/usr/local`). The build
+reports version `dev` plus its commit, and it never offers or installs a
+self-update, so it stays in place until you install a release again.
 
 ### Update notifications
 
