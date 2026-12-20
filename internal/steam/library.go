@@ -12,8 +12,9 @@ import (
 	"github.com/fritogotlayed/steamy/internal/vdf"
 )
 
-// Library is one Steam library folder. Games, their manifests and their Proton
-// prefixes (compatdata) all live inside the library the game was installed to.
+// Library is one Steam library folder. Games and their manifests live inside
+// the library the game was installed to, and usually so does its Proton prefix
+// (compatdata); see FindCompatData.
 type Library struct {
 	Path string
 }

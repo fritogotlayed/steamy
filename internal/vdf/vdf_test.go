@@ -91,6 +91,11 @@ func TestParse(t *testing.T) {
 			want:  map[string]any{"a": map[string]any{"path": `C:\Games\Steam`, "q": `say "hi"`}},
 		},
 		{
+			name:  "newline and tab escapes",
+			input: `"a" { "k" "one\ntwo\tthree" }`,
+			want:  map[string]any{"a": map[string]any{"k": "one\ntwo\tthree"}},
+		},
+		{
 			name:  "unknown escapes are kept as written",
 			input: `"a" { "path" "D:\Program Files\Steam" }`,
 			want:  map[string]any{"a": map[string]any{"path": `D:\Program Files\Steam`}},

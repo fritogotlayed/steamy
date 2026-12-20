@@ -34,7 +34,7 @@ func (l *Logger) Debug(format string, args ...any) {
 }
 
 func (l *Logger) write(w io.Writer, format string, args ...any) {
-	if l == nil || w == nil {
+	if w == nil {
 		return
 	}
 	_, _ = fmt.Fprintf(w, format+"\n", args...)

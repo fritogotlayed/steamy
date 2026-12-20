@@ -99,7 +99,7 @@ func Detect(home string) []Install {
 	return found
 }
 
-// ErrNotFound is returned by Select when no install matches.
+// ErrNotFound is returned by Locator.Locate when no install matches.
 var ErrNotFound = errors.New("no Steam installation found")
 
 // Preference selects which install to use when more than one exists.

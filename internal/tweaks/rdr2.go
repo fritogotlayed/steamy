@@ -10,6 +10,7 @@ import (
 
 	"github.com/fritogotlayed/steamy/internal/apperr"
 	"github.com/fritogotlayed/steamy/internal/steam"
+	"github.com/fritogotlayed/steamy/internal/ui"
 )
 
 // RDR2AppID is Red Dead Redemption 2's Steam app id.
@@ -146,6 +147,11 @@ func RedDeadRedemption2(env Env, app steam.App) error {
 	switch choice {
 	case "enable":
 		code, err := env.Prompt.Input("What is the shared code word between players you wish to play with?", validateCodeWord)
+		if errors.Is(err, ui.ErrCancelled) {
+			// Ctrl+C at the code word cancels, like Ctrl+C at the menu.
+			env.Log.Info("Cancelled tweak")
+			return nil
+		}
 		if err != nil {
 			return err
 		}

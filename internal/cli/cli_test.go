@@ -4,8 +4,10 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha512"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -636,6 +638,47 @@ func TestProtonDownloadFailures(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProtonDownloadCancelledMidway(t *testing.T) {
+	f := newFixture(t)
+	tag := "GE-Proton12-10"
+	name := tag + "-" + release.HostArch()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/GloriousEggroll/proton-ge-custom/releases":
+			fmt.Fprintf(w, `[{"tag_name":%q,"published_at":"2026-12-01T00:00:00Z","html_url":"x","assets":[
+				{"name":"%s.tar.gz","browser_download_url":"%s/dl/tarball","size":1000000}]}]`, tag, name, srv.URL)
+		case "/dl/tarball":
+			// Send part of the file, then cancel (as Ctrl+C would) and stall
+			// until the client gives up.
+			_, _ = w.Write(bytes.Repeat([]byte("x"), 4096))
+			w.(http.Flusher).Flush()
+			cancel()
+			<-r.Context().Done()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
+	f.app.HTTP = srv.Client()
+
+	err := f.app.protonDownload(ctx, &options{})
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("protonDownload() error = %v, want context.Canceled", err)
+	}
+	tools := filepath.Join(f.root, "compatibilitytools.d")
+	entries, _ := os.ReadDir(tools)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".steamy-") || e.Name() == name {
+			t.Errorf("left behind after cancelling: %s", e.Name())
+		}
+	}
+	if len(f.runner.ran) != 0 {
+		t.Errorf("tar ran after cancelling: %v", f.runner.ran)
 	}
 }
 

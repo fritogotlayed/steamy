@@ -29,9 +29,10 @@ Tweaks follow the same idea: `EnablePrivateMP(dataDir, code)` does the work
 and `RedDeadRedemption2(env, app)` only asks questions. Every test writes into
 `t.TempDir()`, so no test touches real game files.
 
-**Interfaces at the point of use.** `ui.Prompter` and `cli.Runner` are small
-interfaces defined where they are consumed. Go interfaces are satisfied
-implicitly, so the fakes in tests need no `implements` keyword.
+**Small interfaces.** `cli.Runner` is defined where it is consumed, and
+`ui.Prompter` next to its terminal implementation so both `cli` and `tweaks`
+can share it. Go interfaces are satisfied implicitly, so the fakes in tests
+need no `implements` keyword.
 
 **Libraries.** `cobra` for commands (the de facto standard: kubectl, gh and
 hugo use it), `charmbracelet/huh` for prompts and `lipgloss` for tables. The

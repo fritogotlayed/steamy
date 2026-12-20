@@ -36,6 +36,9 @@ func (f *fakePrompter) MultiSelect(string, []ui.Option) ([]string, error) { retu
 func (f *fakePrompter) Confirm(string) (bool, error)                      { return false, nil }
 
 func (f *fakePrompter) Input(_ string, validate func(string) error) (string, error) {
+	if len(f.inputs) == 0 {
+		return "", ui.ErrCancelled
+	}
 	v := f.inputs[0]
 	f.inputs = f.inputs[1:]
 	if validate != nil {
@@ -128,8 +131,17 @@ func TestRDR2Menu(t *testing.T) {
 		t.Fatal("menu did not disable private MP")
 	}
 
+	// Ctrl+C at the code word prompt cancels without error or changes.
+	env, out := testEnv(&fakePrompter{selects: []string{"enable"}}, nil, nil)
+	if err := RedDeadRedemption2(env, app); err != nil || !strings.Contains(out.String(), "Cancelled") {
+		t.Errorf("cancel at code word: err=%v out=%q", err, out)
+	}
+	if on, _ := PrivateMPEnabled(dataDir); on {
+		t.Error("cancelling at the code word enabled private MP")
+	}
+
 	// Ctrl+C at the menu cancels without error.
-	env, out := testEnv(&fakePrompter{}, nil, nil)
+	env, out = testEnv(&fakePrompter{}, nil, nil)
 	if err := RedDeadRedemption2(env, app); err != nil || !strings.Contains(out.String(), "Cancelled") {
 		t.Errorf("cancel: err=%v out=%q", err, out)
 	}
