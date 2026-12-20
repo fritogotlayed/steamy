@@ -212,6 +212,10 @@ func TestGetKeyInText(t *testing.T) {
 	if _, ok := GetKeyInText(text, "Settings", "Missing"); ok {
 		t.Error("GetKeyInText found a missing key")
 	}
+	// The game reads the last copy of a repeated key, so steamy must too.
+	if v, ok := GetKeyInText("[Settings]\nK=1\nK=0\n", "Settings", "K"); !ok || v != "0" {
+		t.Errorf("GetKeyInText(repeated) = %q, %v; want the last value", v, ok)
+	}
 }
 
 var fixedNow = func() time.Time { return time.Date(2026, 12, 19, 14, 55, 10, 123e6, time.UTC) }

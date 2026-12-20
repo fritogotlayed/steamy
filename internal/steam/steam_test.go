@@ -73,6 +73,26 @@ func TestDetectFlatpakOnly(t *testing.T) {
 	}
 }
 
+// On Fedora Atomic and similar, /home is a symlink to /var/home, so the home
+// directory steamy is given resolves somewhere else. A flatpak Steam found
+// through it must still be classed as flatpak, or launch would run the wrong
+// launcher.
+func TestDetectFlatpakThroughSymlinkedHome(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "var", "home", "me")
+	root := filepath.Join(realHome, ".var", "app", FlatpakAppID, ".local", "share", "Steam")
+	mkdir(t, filepath.Join(root, "steamapps"))
+	linkHome := filepath.Join(base, "home")
+	if err := os.Symlink(filepath.Join(base, "var", "home"), linkHome); err != nil {
+		t.Fatal(err)
+	}
+
+	got := Detect(filepath.Join(linkHome, "me"))
+	if len(got) != 1 || got[0].Kind != Flatpak || got[0].Root != resolved(t, root) {
+		t.Errorf("Detect(symlinked home) = %+v, want one flatpak install at %s", got, resolved(t, root))
+	}
+}
+
 func TestDetectSymlinkIntoFlatpakCountsAsFlatpak(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, ".var", "app", FlatpakAppID, ".local", "share", "Steam")
