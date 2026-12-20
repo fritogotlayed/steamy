@@ -127,6 +127,10 @@ Behaviour changes, each covered by a test:
 12. **INI: a new key at the end of a file with no trailing newline was glued
     to the previous line** (`A=1K=v`). Fixed.
 13. **INI: a new section in an empty file started with a blank line.** Fixed.
+    Likewise, a missing global key was appended at the end of the file, inside
+    the last section; it now goes before the first section header. And when a
+    section appears twice with the key only in the later copy, the earlier
+    copy no longer gets a second one.
 14. **INI: values containing `$`** were mangled by JavaScript's
     `String.replace` (`$1`, `$&`). Go builds the line by concatenation.
 15. **INI writes are atomic.** The file is written to a temp file and renamed,
@@ -161,8 +165,8 @@ Kept as they were, on purpose:
 
 ## Not ported
 
-- `removeIniKey` is ported with its tests (`ini.RemoveKey`), but, as in the
-  original, no command uses it yet.
+- `removeIniKey` (remove-ini-key.ts): no command used it in the original, so
+  it was left out. It can be ported when a tweak needs to remove a key.
 - Windows: every command except `update` needs Linux, and the Deno
   self-update had no Windows asset either. A Windows `.exe` is still published
   with each release, as before.

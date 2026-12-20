@@ -140,6 +140,34 @@ func TestSetKeyInText(t *testing.T) {
 			want:    "[A]\nK=2\n[A]\nJ=1\n",
 			wantRes: Result{Updated: 1},
 		},
+		{
+			name:    "key missing from both copies of a duplicate section is added once",
+			in:      "[A]\nJ=1\n[A]\nL=1\n",
+			section: "A", key: "K", value: "2",
+			want:    "[A]\nJ=1\nK=2\n[A]\nL=1\n",
+			wantRes: Result{Inserted: true},
+		},
+		{
+			name:    "missing global key goes before the first section",
+			in:      "; top\nG=1\n\n[A]\nX=1\n",
+			section: "", key: "K", value: "v",
+			want:    "; top\nG=1\nK=v\n\n[A]\nX=1\n", // original: appended inside [A]
+			wantRes: Result{Inserted: true},
+		},
+		{
+			name:    "missing global key in a file that starts with a section",
+			in:      "[A]\nX=1\n",
+			section: "", key: "K", value: "v",
+			want:    "K=v\n[A]\nX=1\n",
+			wantRes: Result{Inserted: true},
+		},
+		{
+			name:    "key only in a later copy of a duplicate section",
+			in:      "[A]\nJ=1\n[A]\nK=1\n",
+			section: "A", key: "K", value: "2",
+			want:    "[A]\nJ=1\n[A]\nK=2\n",
+			wantRes: Result{Updated: 1},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -149,53 +177,6 @@ func TestSetKeyInText(t *testing.T) {
 			}
 			if res != tt.wantRes {
 				t.Errorf("result = %+v, want %+v", res, tt.wantRes)
-			}
-		})
-	}
-}
-
-// Ported from remove-ini-key.test.ts.
-func TestRemoveKeyInText(t *testing.T) {
-	tests := []struct {
-		name             string
-		in, section, key string
-		want             string
-		wantRemoved      int
-	}{
-		{
-			name:    "removes matching key within a section and preserves formatting",
-			in:      lines("\n", "; comment", "[Graphics]", "Quality = High", "VSync=on", "", "[Audio]", "Volume=75") + "\n",
-			section: "Graphics", key: "VSync",
-			want:        lines("\n", "; comment", "[Graphics]", "Quality = High", "", "[Audio]", "Volume=75", ""),
-			wantRemoved: 1,
-		},
-		{
-			name:    "only removes the key from the named section",
-			in:      "K=global\n[A]\nK=1\n[B]\nK=2\n",
-			section: "A", key: "K",
-			want:        "K=global\n[A]\n[B]\nK=2\n",
-			wantRemoved: 1,
-		},
-		{
-			name:    "key not found",
-			in:      "[Section]\nOther=1\n",
-			section: "Section", key: "Missing",
-			want:        "[Section]\nOther=1\n",
-			wantRemoved: 0,
-		},
-		{
-			name:    "removes global key and preserves BOM and CRLF",
-			in:      "\uFEFF" + lines("\r\n", "User=alice", "Theme=dark", ""),
-			section: "", key: "Theme",
-			want:        "\uFEFF" + lines("\r\n", "User=alice", ""),
-			wantRemoved: 1,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, removed := RemoveKeyInText(tt.in, tt.section, tt.key)
-			if got != tt.want || removed != tt.wantRemoved {
-				t.Errorf("RemoveKeyInText() = %q, %d; want %q, %d", got, removed, tt.want, tt.wantRemoved)
 			}
 		})
 	}
@@ -271,30 +252,6 @@ func TestSetKeyMissingFile(t *testing.T) {
 	if _, _, err := SetKey(filepath.Join(t.TempDir(), "nope.ini"), "S", "K", "v", Options{}); err == nil {
 		t.Error("SetKey() expected an error for a missing file")
 	}
-}
-
-// Ported: removal only writes and backs up when something changed.
-func TestRemoveKeyFile(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "a.ini")
-	if err := os.WriteFile(path, []byte("[S]\nK=1\nJ=2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	removed, backup, err := RemoveKey(path, "S", "Missing", Options{Backup: true, Now: fixedNow})
-	if err != nil || removed != 0 || backup != "" {
-		t.Fatalf("RemoveKey(missing) = %d, %q, %v", removed, backup, err)
-	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
-		t.Error("RemoveKey wrote a backup although nothing changed")
-	}
-
-	removed, backup, err = RemoveKey(path, "S", "K", Options{Backup: true, Now: fixedNow})
-	if err != nil || removed != 1 || backup == "" {
-		t.Fatalf("RemoveKey() = %d, %q, %v", removed, backup, err)
-	}
-	assertFile(t, path, "[S]\nJ=2\n")
-	assertFile(t, backup, "[S]\nK=1\nJ=2\n")
 }
 
 func TestGetKeyFile(t *testing.T) {

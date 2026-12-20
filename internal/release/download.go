@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 )
 
@@ -41,6 +42,29 @@ func Download(ctx context.Context, client *http.Client, url string, w io.Writer,
 		return "", err
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// DownloadToTemp downloads url into a new temporary file in dir (named from
+// pattern, as in os.CreateTemp) and returns its path and SHA-512. On error
+// no file is left behind; on success the caller owns, and must remove, it.
+func DownloadToTemp(ctx context.Context, client *http.Client, url, dir, pattern string, progress func(written int64)) (path, sum string, err error) {
+	tmp, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	sum, err = Download(ctx, client, url, tmp, progress)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return tmp.Name(), sum, nil
 }
 
 type progressWriter struct {

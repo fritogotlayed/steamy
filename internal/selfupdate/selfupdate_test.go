@@ -55,6 +55,9 @@ func TestIsNewer(t *testing.T) {
 		{"v0.2.0", "v0.2.0-rc1", false},
 		{"v0.2.0-rc1", "v0.2.0-rc2", false}, // candidates are not compared with each other
 		{"v0.1.10", "v0.2.0-rc1", true},
+		{"v0.2.0-beta1", "v0.2.0", true},
+		{"v0.2.0-alpha.1", "v0.2.0", true},
+		{"v0.2.0-pre1", "v0.2.0", true},
 	}
 	for _, tt := range tests {
 		if got := IsNewer(tt.cur, tt.lat); got != tt.want {
@@ -89,6 +92,12 @@ func TestCacheRoundTripAndTTL(t *testing.T) {
 
 	if d, ok := ReadCache(dir, DefaultTTL, now.Add(time.Hour)); !ok || d.LatestVersion != "v1.0.0" {
 		t.Errorf("ReadCache(fresh) = %+v, %v", d, ok)
+	}
+	if _, ok := ReadCache(dir, DefaultTTL, now.Add(DefaultTTL)); !ok {
+		t.Error("ReadCache treated an entry exactly DefaultTTL old as stale")
+	}
+	if _, ok := ReadCache(dir, DefaultTTL, now.Add(DefaultTTL+time.Second)); ok {
+		t.Error("ReadCache returned an entry older than DefaultTTL")
 	}
 	if _, ok := ReadCache(dir, DefaultTTL, now.Add(25*time.Hour)); ok {
 		t.Error("ReadCache returned a stale entry")
@@ -125,20 +134,20 @@ func TestCheckerUsesCache(t *testing.T) {
 	hits := 0
 	c := Checker{Client: releaseServer(t, "v0.3.0", &hits), CacheDir: t.TempDir(), Current: "v0.2.0"}
 
-	n, ok := c.Check(context.Background())
-	if !ok || n.LatestVersion != "v0.3.0" {
-		t.Fatalf("Check() = %+v, %v", n, ok)
+	n := c.Check(context.Background())
+	if n == nil || n.LatestVersion != "v0.3.0" {
+		t.Fatalf("Check() = %+v", n)
 	}
-	if _, ok := c.Check(context.Background()); !ok || hits != 1 {
+	if n := c.Check(context.Background()); n == nil || hits != 1 {
 		t.Errorf("second Check() hit the network (%d hits) or lost the notice", hits)
 	}
 
 	c.Current = "v0.3.0"
-	if _, ok := c.Check(context.Background()); ok {
+	if n := c.Check(context.Background()); n != nil {
 		t.Error("Check() offered an update to the same version")
 	}
 	c.Current = "dev"
-	if _, ok := c.Check(context.Background()); ok {
+	if n := c.Check(context.Background()); n != nil {
 		t.Error("Check() offered an update to a dev build")
 	}
 }
@@ -148,8 +157,8 @@ func TestCheckerNetworkFailureMeansNoNotice(t *testing.T) {
 	defer srv.Close()
 	dir := t.TempDir()
 	c := Checker{Client: &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}, CacheDir: dir, Current: "v0.2.0"}
-	if n, ok := c.Check(context.Background()); ok || n != nil {
-		t.Errorf("Check() = %+v, %v; want no notice", n, ok)
+	if n := c.Check(context.Background()); n != nil {
+		t.Errorf("Check() = %+v; want no notice", n)
 	}
 	// A failed check is not cached, so the next run tries again.
 	if _, ok := ReadCache(dir, DefaultTTL, time.Now()); ok {
@@ -177,6 +186,13 @@ func TestIsSourceInstall(t *testing.T) {
 	if !IsSourceInstall(filepath.Join(repo, "bin", "steamy")) {
 		t.Error("binary in repo/bin not detected as a source install")
 	}
+	// Three directories are checked: the binary's own and two above it.
+	if !IsSourceInstall(filepath.Join(repo, "a", "b", "steamy")) {
+		t.Error("binary in repo/a/b not detected as a source install")
+	}
+	if IsSourceInstall(filepath.Join(repo, "a", "b", "c", "steamy")) {
+		t.Error("binary four levels down detected as a source install")
+	}
 	if IsSourceInstall(filepath.Join(t.TempDir(), "steamy")) {
 		t.Error("plain directory detected as a source install")
 	}
@@ -200,6 +216,20 @@ func TestApply(t *testing.T) {
 		}}
 		return exe, rel
 	}
+
+	t.Run("makes the new binary executable", func(t *testing.T) {
+		exe, rel := setup(t, int64(len(newBinary)))
+		if err := os.Chmod(exe, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		u := Updater{HTTP: srv.Client(), Exe: exe, Validate: func(string) error { return nil }}
+		if err := u.Apply(context.Background(), rel, "linux", "amd64"); err != nil {
+			t.Fatal(err)
+		}
+		if info, _ := os.Stat(exe); info.Mode().Perm() != 0o755 {
+			t.Errorf("mode = %v, want 0755", info.Mode().Perm())
+		}
+	})
 
 	t.Run("replaces the binary", func(t *testing.T) {
 		exe, rel := setup(t, int64(len(newBinary)))

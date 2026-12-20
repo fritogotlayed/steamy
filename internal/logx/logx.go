@@ -1,5 +1,6 @@
 // Package logx is a tiny logger matching the original CLI's behaviour: info
-// goes to stdout, debug (only with --verbose) and errors go to stderr.
+// goes to stdout and debug (only with --verbose) to stderr. Errors are
+// printed by the cli package, not through this logger.
 package logx
 
 import (
@@ -22,9 +23,6 @@ func New(out, errOut io.Writer, verbose bool) *Logger {
 
 // Info prints a line to standard output.
 func (l *Logger) Info(format string, args ...any) { l.write(l.Out, format, args...) }
-
-// Error prints a line to standard error.
-func (l *Logger) Error(format string, args ...any) { l.write(l.Err, format, args...) }
 
 // Debug prints a line to standard error when verbose output is on.
 func (l *Logger) Debug(format string, args ...any) {

@@ -10,12 +10,11 @@ func TestLogger(t *testing.T) {
 	l := New(&out, &errOut, false)
 	l.Info("hello %s", "there")
 	l.Debug("hidden")
-	l.Error("oops %d", 1)
 	if got := out.String(); got != "hello there\n" {
 		t.Errorf("stdout = %q", got)
 	}
-	if got := errOut.String(); got != "oops 1\n" {
-		t.Errorf("stderr = %q, want only the error (debug is off)", got)
+	if got := errOut.String(); got != "" {
+		t.Errorf("stderr = %q, want nothing (debug is off)", got)
 	}
 
 	errOut.Reset()
@@ -28,6 +27,5 @@ func TestLogger(t *testing.T) {
 func TestZeroLoggerDiscards(_ *testing.T) {
 	var zero Logger
 	zero.Info("x") // must not panic
-	zero.Error("x")
 	zero.Debug("x")
 }

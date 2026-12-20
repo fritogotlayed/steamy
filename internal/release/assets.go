@@ -1,9 +1,6 @@
 package release
 
-import (
-	"runtime"
-	"strings"
-)
+import "strings"
 
 // knownArches are the architecture markers GE-Proton uses in tarball names.
 var knownArches = []string{"x86_64", "aarch64"}
@@ -19,9 +16,6 @@ func Arch(goarch string) string {
 		return goarch
 	}
 }
-
-// HostArch is Arch(runtime.GOARCH).
-func HostArch() string { return Arch(runtime.GOARCH) }
 
 func hasArchMarker(name string) bool {
 	for _, a := range knownArches {
@@ -84,5 +78,11 @@ func SelectProtonTarball(assets []Asset, tag, arch string) (Asset, bool) {
 // ChecksumAssetName returns the name of the .sha512sum file GE-Proton
 // publishes next to a tarball.
 func ChecksumAssetName(tarball string) string {
-	return strings.TrimSuffix(tarball, ".tar.gz") + ".sha512sum"
+	return ExtractedDirName(tarball) + ".sha512sum"
+}
+
+// ExtractedDirName returns the directory a GE-Proton tarball unpacks to: its
+// name without ".tar.gz".
+func ExtractedDirName(tarball string) string {
+	return strings.TrimSuffix(tarball, ".tar.gz")
 }

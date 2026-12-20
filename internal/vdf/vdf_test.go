@@ -138,6 +138,8 @@ func TestParseErrors(t *testing.T) {
 		"stray close brace": `"a" "b" }`,
 		"unterminated str":  `"a" { "k" "v }`,
 		"missing value":     `"a"`,
+		"unterminated cond": `"a" { "k" "v" [$WIN32 }`,
+		"brace for key":     `{ "k" "v" }`,
 	}
 	for name, input := range bad {
 		t.Run(name, func(t *testing.T) {

@@ -193,6 +193,31 @@ func TestAntiAliasFileFunctions(t *testing.T) {
 	assertFile(t, backup, "[Settings]\nVideo.AntiAliasingMethod=0\n")
 }
 
+// The original searched the text for "Video.AntiAliasingMethod=0", so it
+// missed "= 0" and wrongly matched "=01". AntiAliasDisabled reads the value.
+func TestAntiAliasDisabledReadsValue(t *testing.T) {
+	tests := []struct {
+		name, content string
+		want          bool
+	}{
+		{"spaced zero", "[Settings]\nVideo.AntiAliasingMethod = 0\n", true},
+		{"zero one", "[Settings]\nVideo.AntiAliasingMethod=01\n", false},
+		{"one", "[Settings]\nVideo.AntiAliasingMethod=1\n", false},
+		{"other section", "[Other]\nVideo.AntiAliasingMethod=0\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			settings := filepath.Join(t.TempDir(), "Settings.ini")
+			if err := os.WriteFile(settings, []byte(tt.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := AntiAliasDisabled(settings); err != nil || got != tt.want {
+				t.Errorf("AntiAliasDisabled() = %v, %v; want %v", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestAntiAliasKeepsExistingSettings(t *testing.T) {
 	settings := AbioticSettingsPath(t.TempDir())
 	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {

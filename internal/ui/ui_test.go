@@ -85,3 +85,11 @@ func TestSpinnerTerminal(t *testing.T) {
 		t.Errorf("unexpected spinner output %q", out)
 	}
 }
+
+func TestHumanSize(t *testing.T) {
+	for in, want := range map[int64]string{0: "0.00 B", 1024: "1024.00 B", 1536: "1.50 KB", 5 << 30: "5.00 GB"} {
+		if got := HumanSize(in); got != want {
+			t.Errorf("HumanSize(%d) = %s, want %s", in, got, want)
+		}
+	}
+}

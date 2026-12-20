@@ -14,7 +14,6 @@ import (
 // Asset is a file attached to a release.
 type Asset struct {
 	Name               string `json:"name"`
-	ContentType        string `json:"content_type"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 	Size               int64  `json:"size"`
 }
@@ -22,10 +21,8 @@ type Asset struct {
 // Release is the subset of GitHub's release object steamy uses. The struct
 // tags tell encoding/json which JSON field fills which Go field.
 type Release struct {
-	ID          int64     `json:"id"`
 	TagName     string    `json:"tag_name"`
 	PublishedAt time.Time `json:"published_at"`
-	Body        string    `json:"body"`
 	HTMLURL     string    `json:"html_url"`
 	Assets      []Asset   `json:"assets"`
 }

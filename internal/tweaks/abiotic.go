@@ -135,9 +135,3 @@ func logBackup(env Env, backup string) {
 }
 
 func uiOption(label, value string) ui.Option { return ui.Option{Label: label, Value: value} }
-
-// Compile-time checks that both menus match the Tweak signature.
-var (
-	_ Tweak = AbioticFactor
-	_ Tweak = RedDeadRedemption2
-)

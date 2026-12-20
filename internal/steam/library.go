@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -21,6 +20,11 @@ type Library struct {
 
 // SteamApps returns the library's steamapps directory.
 func (l Library) SteamApps() string { return filepath.Join(l.Path, "steamapps") }
+
+// CompatDataPath returns the Proton prefix directory for appID in this library.
+func (l Library) CompatDataPath(appID string) string {
+	return filepath.Join(l.SteamApps(), "compatdata", appID)
+}
 
 // Libraries returns the install's libraries, the main one first. Libraries
 // listed in libraryfolders.vdf but not currently present (an unmounted drive,
@@ -47,7 +51,7 @@ func (i Install) Libraries(warn func(error)) []Library {
 		if err != nil || seen[resolved] {
 			continue
 		}
-		if info, err := os.Stat(filepath.Join(resolved, "steamapps")); err != nil || !info.IsDir() {
+		if !isSteamRoot(resolved) {
 			continue
 		}
 		seen[resolved] = true

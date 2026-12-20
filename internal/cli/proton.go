@@ -75,7 +75,7 @@ func (a *App) loadProtonState(o *options, log *logx.Logger, announce func(dir st
 	}
 	dir := env.install.CompatToolsDir()
 	announce(dir)
-	tools, err := steam.InstalledCompatTools(dir, steam.IgnoredToolDirs)
+	tools, err := steam.InstalledCompatTools(dir)
 	if err != nil {
 		return nil, steamReadError(err)
 	}
@@ -100,7 +100,7 @@ func (a *App) protonList(o *options) error {
 	for _, tool := range st.tools {
 		if o.verbose {
 			if size, err := steam.DirSize(tool.Path); err == nil {
-				log.Debug("Found Proton version %s @ %s", tool.Dir, steam.HumanSize(size))
+				log.Debug("Found Proton version %s @ %s", tool.Dir, ui.HumanSize(size))
 			}
 		}
 		users := steam.UsersOf(tool, st.usages)
@@ -145,7 +145,7 @@ func (a *App) protonPrune(o *options) error {
 			log.Debug("Could not size %s: %v", tool.Dir, err)
 		}
 		sizes[tool.Dir] = size
-		options[i] = ui.Option{Label: fmt.Sprintf("%s - %s", tool.Dir, steam.HumanSize(size)), Value: tool.Dir}
+		options[i] = ui.Option{Label: fmt.Sprintf("%s - %s", tool.Dir, ui.HumanSize(size)), Value: tool.Dir}
 	}
 
 	selected, err := a.Prompt.MultiSelect("Use space to toggle, Enter to confirm. Select the Proton versions to remove:", options)
@@ -168,7 +168,7 @@ func (a *App) protonPrune(o *options) error {
 		}
 		total += sizes[v]
 	}
-	log.Info("Removing Proton versions: %s for a total recovery of %s", strings.Join(selected, ", "), steam.HumanSize(total))
+	log.Info("Removing Proton versions: %s for a total recovery of %s", strings.Join(selected, ", "), ui.HumanSize(total))
 	for _, v := range selected {
 		path := filepath.Join(st.dir, v)
 		log.Debug("Removing Proton version %s @ %s", v, path)
@@ -200,7 +200,7 @@ func (a *App) protonDownload(ctx context.Context, o *options) error {
 	dir := in.CompatToolsDir()
 
 	log.Info("Discovering the locally installed Proton versions...")
-	tools, err := steam.InstalledCompatTools(dir, steam.IgnoredToolDirs)
+	tools, err := steam.InstalledCompatTools(dir)
 	if err != nil {
 		return steamReadError(err)
 	}
@@ -212,21 +212,16 @@ func (a *App) protonDownload(ctx context.Context, o *options) error {
 			WithHint("Check your internet connection, or try again later if GitHub is rate-limiting requests.")
 	}
 
-	arch := release.HostArch()
+	arch := release.Arch(a.GOARCH)
 	asset, ok := release.SelectProtonTarball(rel.Assets, rel.TagName, arch)
 	if !ok {
 		return apperr.New(apperr.ExternalDependency, fmt.Sprintf("No Proton tarball found for %s matching %s!", rel.TagName, arch)).
 			WithHint(fmt.Sprintf("The release may not ship a %s build. Check %s for the available assets.", arch, rel.HTMLURL))
 	}
 
-	// Newer GE tarballs unpack to "<tag>-x86_64", not "<tag>". The original
-	// only compared against the tag, so it re-downloaded those every time.
-	extractedName := strings.TrimSuffix(asset.Name, ".tar.gz")
-	for _, t := range tools {
-		if t.Matches(rel.TagName) || t.Dir == extractedName {
-			log.Info("The latest Proton %s released on %s is already installed!", rel.TagName, rel.PublishedAt.Format("2006-01-02"))
-			return nil
-		}
+	if alreadyInstalled(tools, rel.TagName, asset) {
+		log.Info("The latest Proton %s released on %s is already installed!", rel.TagName, rel.PublishedAt.Format("2006-01-02"))
+		return nil
 	}
 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -238,34 +233,21 @@ func (a *App) protonDownload(ctx context.Context, o *options) error {
 	ctx, stop := interruptible(ctx)
 	defer stop()
 
-	tmp, err := os.CreateTemp(dir, ".steamy-download-*.tar.gz")
+	log.Info("Downloading Proton %s from GitHub...", rel.TagName)
+	tarball, sum, err := a.downloadTarball(ctx, dir, asset, log)
 	if err != nil {
 		return err
 	}
 	// Always remove the tarball, whether we succeed or fail.
-	defer func() { _ = os.Remove(tmp.Name()) }()
-
-	log.Info("Downloading Proton %s from GitHub...", rel.TagName)
-	log.Debug("Downloading tarball of size %s from %s", steam.HumanSize(asset.Size), asset.BrowserDownloadURL)
-	spin := ui.StartSpinner(a.Out, a.IsTerminal, "Downloading")
-	sum, err := release.Download(ctx, a.HTTP, asset.BrowserDownloadURL, tmp, func(n int64) {
-		spin.SetText(fmt.Sprintf("Downloading %s / %s", steam.HumanSize(n), steam.HumanSize(asset.Size)))
-	})
-	spin.Stop()
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return apperr.New(apperr.ExternalDependency, "Download failed").Wrap(err)
-	}
+	defer func() { _ = os.Remove(tarball) }()
 
 	if err := a.verifyChecksum(ctx, rel, asset, sum, log); err != nil {
 		return err
 	}
 
 	log.Info("Extracting Proton %s to %s...", rel.TagName, dir)
-	spin = ui.StartSpinner(a.Out, a.IsTerminal, "Extracting")
-	err = a.extractInto(tmp.Name(), dir)
+	spin := ui.StartSpinner(a.Out, a.IsTerminal, "Extracting")
+	err = a.extractInto(tarball, dir)
 	spin.Stop()
 	if err != nil {
 		return err
@@ -274,6 +256,35 @@ func (a *App) protonDownload(ctx context.Context, o *options) error {
 	log.Info("Proton %s successfully downloaded and extracted!", rel.TagName)
 	log.Info("Restart Steam to make it available in the compatibility settings.")
 	return nil
+}
+
+// alreadyInstalled reports whether tools already holds the release tag.
+// Newer GE tarballs unpack to "<tag>-x86_64", not "<tag>". The original only
+// compared against the tag, so it re-downloaded those every time.
+func alreadyInstalled(tools []steam.CompatTool, tag string, asset release.Asset) bool {
+	extractedName := release.ExtractedDirName(asset.Name)
+	for _, t := range tools {
+		if t.Matches(tag) || t.Dir == extractedName {
+			return true
+		}
+	}
+	return false
+}
+
+// downloadTarball downloads asset to a temporary file in dir, showing a
+// spinner with progress, and returns the file's path and SHA-512. On success
+// the caller removes the file.
+func (a *App) downloadTarball(ctx context.Context, dir string, asset release.Asset, log *logx.Logger) (path, sum string, err error) {
+	log.Debug("Downloading tarball of size %s from %s", ui.HumanSize(asset.Size), asset.BrowserDownloadURL)
+	spin := ui.StartSpinner(a.Out, a.IsTerminal, "Downloading")
+	path, sum, err = release.DownloadToTemp(ctx, a.HTTP, asset.BrowserDownloadURL, dir, ".steamy-download-*.tar.gz", func(n int64) {
+		spin.SetText(fmt.Sprintf("Downloading %s / %s", ui.HumanSize(n), ui.HumanSize(asset.Size)))
+	})
+	spin.Stop()
+	if err != nil {
+		return "", "", apperr.New(apperr.ExternalDependency, "Download failed").Wrap(err)
+	}
+	return path, sum, nil
 }
 
 // extractInto unpacks tarball into a scratch directory inside dir, then moves

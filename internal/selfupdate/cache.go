@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 )
 
@@ -40,9 +39,6 @@ func CacheDir(goos string, getenv func(string) string) string {
 	}
 	return filepath.Join(home, ".cache", "steamy")
 }
-
-// DefaultCacheDir is CacheDir for the running system.
-func DefaultCacheDir() string { return CacheDir(runtime.GOOS, os.Getenv) }
 
 // ReadCache returns the cached check if it is younger than ttl.
 func ReadCache(dir string, ttl time.Duration, now time.Time) (CacheData, bool) {

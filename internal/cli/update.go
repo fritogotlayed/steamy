@@ -2,13 +2,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
 
 	"github.com/fritogotlayed/steamy/internal/apperr"
 	"github.com/fritogotlayed/steamy/internal/selfupdate"
-	"github.com/fritogotlayed/steamy/internal/steam"
 	"github.com/fritogotlayed/steamy/internal/ui"
 	"github.com/fritogotlayed/steamy/internal/version"
 	"github.com/spf13/cobra"
@@ -35,7 +35,7 @@ func (a *App) selfUpdate(ctx context.Context, o *options) error {
 	if err != nil {
 		return apperr.New(apperr.ExternalDependency, "Failed to check for updates. Please try again later.").Wrap(err)
 	}
-	selfupdate.WriteCache(selfupdate.DefaultCacheDir(), selfupdate.CacheData{
+	selfupdate.WriteCache(a.cacheDir(), selfupdate.CacheData{
 		LastChecked: time.Now(), LatestVersion: rel.TagName, ReleaseURL: rel.HTMLURL,
 	})
 
@@ -64,9 +64,12 @@ func (a *App) selfUpdate(ctx context.Context, o *options) error {
 	if selfupdate.IsSourceInstall(exe) {
 		log.Info(`This appears to be a source-built binary. You may want to use "make build" instead.`)
 		proceed, err := a.Prompt.Confirm("Proceed with update anyway?")
-		if err != nil || !proceed {
+		if errors.Is(err, ui.ErrCancelled) || (err == nil && !proceed) {
 			log.Info("Update cancelled.")
 			return nil
+		}
+		if err != nil {
+			return err
 		}
 	}
 
@@ -78,10 +81,10 @@ func (a *App) selfUpdate(ctx context.Context, o *options) error {
 		HTTP: a.HTTP,
 		Exe:  exe,
 		Progress: func(n int64) {
-			spin.SetText(fmt.Sprintf("Downloading %s", steam.HumanSize(n)))
+			spin.SetText(fmt.Sprintf("Downloading %s", ui.HumanSize(n)))
 		},
 	}
-	err = u.Apply(ctx, rel, a.GOOS, goarch())
+	err = u.Apply(ctx, rel, a.GOOS, a.GOARCH)
 	spin.Stop()
 	if err != nil {
 		return err

@@ -149,6 +149,26 @@ func TestLocatePrefersMostRecentlyUsed(t *testing.T) {
 	}
 }
 
+// Without config.vdf, an install's last use falls back to its steamapps
+// folder's modification time.
+func TestLocateFallsBackToSteamAppsTime(t *testing.T) {
+	home, native, flatpak := bothInstalls(t)
+	if err := os.Remove(filepath.Join(native, "config", "config.vdf")); err != nil {
+		t.Fatal(err)
+	}
+	old, recent := time.Now().Add(-48*time.Hour), time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(flatpak, "config", "config.vdf"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(native, "steamapps"), recent, recent); err != nil {
+		t.Fatal(err)
+	}
+	in, _, err := Locator{Home: home, Preference: PreferAuto}.Locate()
+	if err != nil || in.Root != native {
+		t.Errorf("Locate() = %+v, %v; want the native install (newer steamapps)", in, err)
+	}
+}
+
 func TestLocateExplicitRoot(t *testing.T) {
 	home, native, _ := bothInstalls(t)
 	in, _, err := Locator{Home: home, RootEnv: native, Preference: PreferFlatpak}.Locate()
@@ -461,6 +481,15 @@ func TestInstalledCompatTools(t *testing.T) {
 	mkdir(t, filepath.Join(dir, "Proton-9.0"))
 	mkdir(t, filepath.Join(dir, "LegacyRuntime"))
 	write(t, filepath.Join(dir, "stray-file.tar.gz"), "x")
+	// Symlinks count when they point at a directory, not at a file.
+	elsewhere := t.TempDir()
+	mkdir(t, filepath.Join(elsewhere, "real-proton"))
+	if err := os.Symlink(filepath.Join(elsewhere, "real-proton"), filepath.Join(dir, "Linked-Proton")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "stray-file.tar.gz"), filepath.Join(dir, "linked-file")); err != nil {
+		t.Fatal(err)
+	}
 	write(t, filepath.Join(dir, "GE-Proton11-11-x86_64", "compatibilitytool.vdf"), `"compatibilitytools"
 {
   "compat_tools"
@@ -472,7 +501,7 @@ func TestInstalledCompatTools(t *testing.T) {
   }
 }`)
 
-	tools, err := InstalledCompatTools(dir, IgnoredToolDirs)
+	tools, err := InstalledCompatTools(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,21 +509,16 @@ func TestInstalledCompatTools(t *testing.T) {
 	for _, tool := range tools {
 		dirs = append(dirs, tool.Dir)
 	}
-	if want := []string{"GE-Proton11-11-x86_64", "Proton-9.0"}; !reflect.DeepEqual(dirs, want) {
+	if want := []string{"GE-Proton11-11-x86_64", "Linked-Proton", "Proton-9.0"}; !reflect.DeepEqual(dirs, want) {
 		t.Errorf("dirs = %v, want %v", dirs, want)
 	}
 	if !tools[0].Matches("GE-Proton11-11") || !tools[0].Matches("GE-Proton11-11-x86_64") {
 		t.Errorf("tool should match both its internal and directory name: %+v", tools[0])
 	}
-
-	all, _ := InstalledCompatTools(dir, nil)
-	if len(all) != 3 {
-		t.Errorf("with no ignore list got %d tools, want 3", len(all))
-	}
 }
 
 func TestInstalledCompatToolsMissingDir(t *testing.T) {
-	tools, err := InstalledCompatTools(filepath.Join(t.TempDir(), "compatibilitytools.d"), nil)
+	tools, err := InstalledCompatTools(filepath.Join(t.TempDir(), "compatibilitytools.d"))
 	if err != nil || tools != nil {
 		t.Errorf("InstalledCompatTools(missing) = %v, %v; want nil, nil", tools, err)
 	}
@@ -529,7 +553,7 @@ func TestToolUsagesAndUnused(t *testing.T) {
 	}
 }
 
-func TestDirSizeAndHumanSize(t *testing.T) {
+func TestDirSize(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "a"), "12345")
 	write(t, filepath.Join(dir, "sub", "b"), "123")
@@ -539,11 +563,5 @@ func TestDirSizeAndHumanSize(t *testing.T) {
 	size, err := DirSize(dir)
 	if err != nil || size != 8 {
 		t.Errorf("DirSize() = %d, %v; want 8", size, err)
-	}
-
-	for in, want := range map[int64]string{0: "0.00 B", 1024: "1024.00 B", 1536: "1.50 KB", 5 << 30: "5.00 GB"} {
-		if got := HumanSize(in); got != want {
-			t.Errorf("HumanSize(%d) = %s, want %s", in, got, want)
-		}
 	}
 }

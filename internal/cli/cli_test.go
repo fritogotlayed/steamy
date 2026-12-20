@@ -9,15 +9,19 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/fritogotlayed/steamy/internal/apperr"
 	"github.com/fritogotlayed/steamy/internal/release"
 	"github.com/fritogotlayed/steamy/internal/steam"
 	"github.com/fritogotlayed/steamy/internal/ui"
@@ -27,10 +31,11 @@ import (
 // fakeRunner records commands instead of running them. Only `tar` is passed
 // through to the real binary, so download tests exercise real extraction.
 type fakeRunner struct {
-	running bool
-	missing map[string]bool
-	started [][]string
-	ran     [][]string
+	running    bool
+	runningErr error // returned by ProcessRunning
+	missing    map[string]bool
+	started    [][]string
+	ran        [][]string
 }
 
 func (f *fakeRunner) LookPath(name string) (string, error) {
@@ -53,14 +58,19 @@ func (f *fakeRunner) Run(name string, args ...string) error {
 	return nil
 }
 
-func (f *fakeRunner) ProcessRunning(string) (bool, error) { return f.running, nil }
+// ProcessRunning reports f.running for "steam" only, so a check for any
+// other process name makes the launch tests fail.
+func (f *fakeRunner) ProcessRunning(name string) (bool, error) {
+	return f.running && name == "steam", f.runningErr
+}
 
 type fakePrompter struct {
-	selects  []string
-	multi    []string
-	multiErr error
-	inputs   []string
-	confirm  bool
+	selects    []string
+	multi      []string
+	multiErr   error
+	inputs     []string
+	confirm    bool
+	confirmErr error
 }
 
 func (f *fakePrompter) Select(string, []ui.Option) (string, error) {
@@ -73,7 +83,7 @@ func (f *fakePrompter) Select(string, []ui.Option) (string, error) {
 }
 
 func (f *fakePrompter) MultiSelect(string, []ui.Option) ([]string, error) { return f.multi, f.multiErr }
-func (f *fakePrompter) Confirm(string) (bool, error)                      { return f.confirm, nil }
+func (f *fakePrompter) Confirm(string) (bool, error)                      { return f.confirm, f.confirmErr }
 
 func (f *fakePrompter) Input(string, func(string) error) (string, error) {
 	v := f.inputs[0]
@@ -129,16 +139,21 @@ func newFixture(t *testing.T) *fixture {
 	runner := &fakeRunner{running: true}
 	prompt := &fakePrompter{}
 	out, errOut := &bytes.Buffer{}, &bytes.Buffer{}
+	cache := t.TempDir()
 	app := &App{
 		Out: out, Err: errOut,
 		Getenv: func(k string) string {
-			if k == "STEAMY_NO_UPDATE_CHECK" {
+			switch k {
+			case "STEAMY_NO_UPDATE_CHECK":
 				return "1"
+			case "XDG_CACHE_HOME":
+				return cache // never the real cache
 			}
 			return ""
 		},
 		Home:   home,
 		GOOS:   "linux",
+		GOARCH: runtime.GOARCH,
 		HTTP:   http.DefaultClient,
 		Prompt: prompt,
 		Runner: runner,
@@ -214,6 +229,14 @@ func TestLaunchErrors(t *testing.T) {
 		t.Errorf("started %v although nothing should launch", f.runner.started)
 	}
 
+	// pgrep failing (missing or broken) is an external dependency error.
+	f.runner.running = true
+	f.runner.runningErr = apperr.New(apperr.ExternalDependency, "pgrep failed")
+	if code := f.run("launch", "red"); code != 6 || len(f.runner.started) != 0 {
+		t.Errorf("pgrep error: exit %d, started %v; want 6 and nothing started", code, f.runner.started)
+	}
+	f.runner.runningErr = nil
+
 	f.app.GOOS = "windows"
 	if code := f.run("launch", "red"); code != 4 {
 		t.Errorf("windows: exit %d, want 4", code)
@@ -224,6 +247,13 @@ func TestLaunchByAppID(t *testing.T) {
 	f := newFixture(t)
 	if code := f.run("launch", "--appId", "30"); code != 0 {
 		t.Fatalf("exit %d: %s", code, f.err)
+	}
+	want := []string{"flatpak", "run", steam.FlatpakAppID, "-applaunch", "30"}
+	if len(f.runner.started) != 1 || !reflect.DeepEqual(f.runner.started[0], want) {
+		t.Fatalf("started %v, want [%v]", f.runner.started, want)
+	}
+	if !strings.Contains(f.out.String(), "Launching Counter-Strike: Source...") {
+		t.Errorf("output missing the game name:\n%s", f.out)
 	}
 	if code := f.run("launch", "-a", "999"); code != 0 { // not installed: still allowed
 		t.Fatalf("exit %d: %s", code, f.err)
@@ -377,6 +407,15 @@ func TestProtonPrune(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(tools, "Unused")); err != nil {
 		t.Errorf("Unused removed after cancelling: %v", err)
 	}
+
+	// A prompt that fails for another reason (no TTY, say) is an error.
+	f.prompt.multi, f.prompt.multiErr = []string{"Unused"}, errors.New("no tty")
+	if code := f.run("proton", "prune"); code == 0 || strings.Contains(f.out.String(), "Nothing removed") {
+		t.Errorf("failed prompt: exit %d, out %s", code, f.out)
+	}
+	if _, err := os.Stat(filepath.Join(tools, "Unused")); err != nil {
+		t.Errorf("Unused removed after a failed prompt: %v", err)
+	}
 }
 
 func TestProtonPruneKeepsToolsOfGamesSteamyCannotSee(t *testing.T) {
@@ -443,7 +482,7 @@ const (
 
 func protonServer(t *testing.T, tag string, tarball []byte, checksum string) *httptest.Server {
 	t.Helper()
-	arch := release.HostArch()
+	arch := release.Arch(runtime.GOARCH)
 	name := tag + "-" + arch
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -475,7 +514,7 @@ func protonServer(t *testing.T, tag string, tarball []byte, checksum string) *ht
 func TestProtonDownload(t *testing.T) {
 	f := newFixture(t)
 	tag := "GE-Proton12-1"
-	dir := tag + "-" + release.HostArch()
+	dir := tag + "-" + release.Arch(runtime.GOARCH)
 	tarball := protonTarball(t, dir)
 	sum := sha512.Sum512(tarball)
 	srv := protonServer(t, tag, tarball, hex.EncodeToString(sum[:]))
@@ -536,7 +575,7 @@ func TestProtonDownloadAlreadyInstalledUnderTagName(t *testing.T) {
 func TestProtonDownloadWithoutPublishedChecksum(t *testing.T) {
 	f := newFixture(t)
 	tag := "GE-Proton12-6"
-	dir := tag + "-" + release.HostArch()
+	dir := tag + "-" + release.Arch(runtime.GOARCH)
 	srv := protonServer(t, tag, protonTarball(t, dir), noChecksumAsset)
 	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
 	f.app.HTTP = srv.Client()
@@ -601,7 +640,7 @@ func TestProtonDownloadRefusesToOverwrite(t *testing.T) {
 }
 
 func TestProtonDownloadFailures(t *testing.T) {
-	arch := release.HostArch()
+	arch := release.Arch(runtime.GOARCH)
 	tests := []struct {
 		name     string
 		releases string // body of the releases list; "" means HTTP 500
@@ -641,10 +680,37 @@ func TestProtonDownloadFailures(t *testing.T) {
 	}
 }
 
+// cancelOnFirstRead calls cancel as soon as a response body returns data.
+type cancelOnFirstRead struct {
+	base   http.RoundTripper
+	cancel context.CancelFunc
+}
+
+func (c cancelOnFirstRead) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := c.base.RoundTrip(r)
+	if err == nil {
+		resp.Body = &cancelBody{ReadCloser: resp.Body, cancel: c.cancel}
+	}
+	return resp, err
+}
+
+type cancelBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.cancel()
+	}
+	return n, err
+}
+
 func TestProtonDownloadCancelledMidway(t *testing.T) {
 	f := newFixture(t)
 	tag := "GE-Proton12-10"
-	name := tag + "-" + release.HostArch()
+	name := tag + "-" + release.Arch(runtime.GOARCH)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var srv *httptest.Server
@@ -654,17 +720,17 @@ func TestProtonDownloadCancelledMidway(t *testing.T) {
 			fmt.Fprintf(w, `[{"tag_name":%q,"published_at":"2026-12-01T00:00:00Z","html_url":"x","assets":[
 				{"name":"%s.tar.gz","browser_download_url":"%s/dl/tarball","size":1000000}]}]`, tag, name, srv.URL)
 		case "/dl/tarball":
-			// Send part of the file, then cancel (as Ctrl+C would) and stall
-			// until the client gives up.
+			// Send part of the file, then stall until the client gives up.
 			_, _ = w.Write(bytes.Repeat([]byte("x"), 4096))
 			w.(http.Flusher).Flush()
-			cancel()
 			<-r.Context().Done()
 		}
 	}))
 	t.Cleanup(srv.Close)
 	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
-	f.app.HTTP = srv.Client()
+	// Cancel (as Ctrl+C would) once part of the body has been read, so the
+	// cancel lands in the middle of copying the body.
+	f.app.HTTP = &http.Client{Transport: cancelOnFirstRead{base: srv.Client().Transport, cancel: cancel}}
 
 	err := f.app.protonDownload(ctx, &options{})
 	if err == nil || !errors.Is(err, context.Canceled) {
@@ -708,7 +774,7 @@ func TestProtonDownloadIntoFreshInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	tag := "GE-Proton12-3"
-	dir := tag + "-" + release.HostArch()
+	dir := tag + "-" + release.Arch(runtime.GOARCH)
 	tarball := protonTarball(t, dir)
 	sum := sha512.Sum512(tarball)
 	srv := protonServer(t, tag, tarball, hex.EncodeToString(sum[:]))
@@ -744,7 +810,6 @@ func TestUpdate(t *testing.T) {
 	srv := steamyServer(t, binary)
 	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
 	f.app.HTTP = srv.Client()
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
 	exe := filepath.Join(t.TempDir(), "steamy")
 	writeFile(t, exe, "old")
@@ -779,7 +844,6 @@ func TestUpdateReplacesSymlinkTarget(t *testing.T) {
 	srv := steamyServer(t, binary)
 	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
 	f.app.HTTP = srv.Client()
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
 	dir := t.TempDir()
 	target := filepath.Join(dir, "steamy-real")
@@ -809,7 +873,6 @@ func TestUpdateCheckFails(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(srv.Close)
 	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	if code := f.run("update"); code != 6 || !strings.Contains(f.err.String(), "Failed to check for updates") {
 		t.Errorf("exit %d, stderr %s", code, f.err)
 	}
@@ -821,7 +884,6 @@ func TestUpdateSourceBuildAsksFirst(t *testing.T) {
 	srv := steamyServer(t, binary)
 	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
 	f.app.HTTP = srv.Client()
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
 	// A binary inside a source checkout (go.mod and .git next to bin/).
 	repo := t.TempDir()
@@ -840,8 +902,18 @@ func TestUpdateSourceBuildAsksFirst(t *testing.T) {
 	if code := f.run("update"); code != 0 || !strings.Contains(f.out.String(), "Update cancelled.") {
 		t.Errorf("declined: exit %d, out %s", code, f.out)
 	}
+	f.prompt.confirmErr = ui.ErrCancelled
+	if code := f.run("update"); code != 0 || !strings.Contains(f.out.String(), "Update cancelled.") {
+		t.Errorf("aborted prompt: exit %d, out %s", code, f.out)
+	}
+	// A prompt that fails (no TTY, say) is an error, not a cancel.
+	f.prompt.confirmErr = errors.New("no tty")
+	if code := f.run("update"); code == 0 || strings.Contains(f.out.String(), "Update cancelled.") {
+		t.Errorf("failed prompt: exit %d, out %s", code, f.out)
+	}
+	f.prompt.confirmErr = nil
 	if got, _ := os.ReadFile(exe); string(got) != "old" {
-		t.Errorf("binary replaced after declining: %q", got)
+		t.Errorf("binary replaced without confirmation: %q", got)
 	}
 
 	f.prompt.confirm = true
@@ -857,8 +929,13 @@ func TestMainShowsUpdateNotice(t *testing.T) {
 	f := newFixture(t)
 	srv := steamyServer(t, "")
 	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
-	f.app.Getenv = func(string) string { return "" } // update check on
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	cache := t.TempDir()
+	f.app.Getenv = func(k string) string { // update check on
+		if k == "XDG_CACHE_HOME" {
+			return cache
+		}
+		return ""
+	}
 	orig := version.Version
 	t.Cleanup(func() { version.Version = orig })
 	version.Version = "v1.0.0"
@@ -871,6 +948,43 @@ func TestMainShowsUpdateNotice(t *testing.T) {
 	}
 	if strings.Contains(f.out.String(), "new version") {
 		t.Errorf("notice must go to stderr, not stdout: %s", f.out)
+	}
+}
+
+// A slow update check must not hold up the command for longer than
+// noticeWait.
+func TestMainDoesNotWaitForSlowUpdateCheck(t *testing.T) {
+	f := newFixture(t)
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(stop) }) // runs first, unblocking the handler
+	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
+	cache := t.TempDir()
+	f.app.Getenv = func(k string) string { // update check on
+		if k == "XDG_CACHE_HOME" {
+			return cache
+		}
+		return ""
+	}
+	orig, origWait := version.Version, noticeWait
+	t.Cleanup(func() { version.Version, noticeWait = orig, origWait })
+	version.Version, noticeWait = "v1.0.0", 50*time.Millisecond
+
+	start := time.Now()
+	if code := f.run("proton", "list"); code != 0 {
+		t.Fatalf("exit %d: %s", code, f.err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("Main took %v waiting for the update check", took)
+	}
+	if strings.Contains(f.err.String(), "new version") {
+		t.Errorf("unexpected update notice: %s", f.err)
 	}
 }
 
@@ -919,6 +1033,13 @@ func TestMainMisc(t *testing.T) {
 	// Usage errors exit 2, like the original's cliffy ValidationError.
 	if code := f.run(); code != 2 || !strings.Contains(f.err.String(), "missing sub-command") {
 		t.Errorf("no args: exit %d, stderr %s", code, f.err)
+	}
+	// Plain errors get a --help hint; the missing sub-command error does not.
+	if strings.Contains(f.err.String(), "Run with --help") {
+		t.Errorf("no args: unexpected --help hint:\n%s", f.err)
+	}
+	if f.run("bogus"); !strings.Contains(f.err.String(), "Run with --help for usage.") {
+		t.Errorf("bogus: missing --help hint:\n%s", f.err)
 	}
 	for _, args := range [][]string{{"proton"}, {"bogus"}, {"launch"}, {"proton", "list", "--bogus"}, {"update", "extra"}} {
 		if code := f.run(args...); code != 2 {

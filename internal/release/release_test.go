@@ -12,7 +12,7 @@ import (
 )
 
 func makeAsset(name string) Asset {
-	return Asset{Name: name, ContentType: "application/octet-stream", BrowserDownloadURL: "https://example.com/" + name, Size: 100}
+	return Asset{Name: name, BrowserDownloadURL: "https://example.com/" + name, Size: 100}
 }
 
 // Ported from asset-selection.test.ts.

@@ -27,7 +27,7 @@ func (a App) InstallPath() string {
 
 // CompatDataPath returns the app's Proton prefix directory.
 func (a App) CompatDataPath() string {
-	return filepath.Join(a.Library.SteamApps(), "compatdata", a.AppID)
+	return a.Library.CompatDataPath(a.AppID)
 }
 
 // ScanApps reads every app manifest in the given libraries.
@@ -131,7 +131,7 @@ func FindCompatData(libs []Library, apps []App, appID string) (string, error) {
 		}
 	}
 	for _, lib := range libs {
-		p := filepath.Join(lib.SteamApps(), "compatdata", appID)
+		p := lib.CompatDataPath(appID)
 		if info, err := os.Stat(p); err == nil && info.IsDir() {
 			return p, nil
 		}

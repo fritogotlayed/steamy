@@ -1,10 +1,9 @@
-// Package ini edits INI files surgically: it changes or removes one key and
-// leaves comments, spacing, line endings, key casing and a byte order mark
-// exactly as they were. It is a port of the original set-ini-key.ts and
-// remove-ini-key.ts.
+// Package ini edits INI files surgically: it changes one key and leaves
+// comments, spacing, line endings, key casing and a byte order mark exactly as
+// they were. It is a port of the original set-ini-key.ts.
 //
 // The editing is done by pure functions on strings (SetKeyInText,
-// RemoveKeyInText) and thin wrappers that read and write files. That split is
+// GetKeyInText) and thin wrappers that read and write files. That split is
 // the Go-friendly replacement for the original tests, which stubbed
 // Deno.readTextFile: the pure functions need no stubbing at all.
 //
@@ -89,151 +88,183 @@ type Result struct {
 	Inserted bool // a new key line was added
 }
 
+// target identifies the key an edit or lookup is aimed at. Section and key
+// names match case-insensitively; an empty section means the global area
+// before the first header.
+type target struct {
+	section string // lower-cased, trimmed
+	key     string // lower-cased
+	global  bool
+}
+
+func newTarget(section, key string) target {
+	return target{
+		section: strings.ToLower(strings.TrimSpace(section)),
+		key:     strings.ToLower(key),
+		global:  section == "",
+	}
+}
+
+// isSection reports whether a header named name opens the target section.
+func (t target) isSection(name string) bool {
+	return !t.global && strings.ToLower(name) == t.section
+}
+
+// inScope reports whether lines under the header current (nil: before any
+// header) belong to the target section.
+func (t target) inScope(current *string) bool {
+	if current == nil {
+		return t.global
+	}
+	return t.isSection(*current)
+}
+
+// matches reports whether line is a key=value line for the target key.
+func (t target) matches(line string) bool {
+	return !isBlankOrComment(line) && lineKey(line) == t.key
+}
+
 // SetKeyInText sets key in section to value and returns the new text.
 //
 // An existing key (every occurrence within the target section) has only its
 // value replaced. A missing key is added at the end of the section, a missing
 // section is appended to the end of the file, and a missing global key is
-// appended to the end of the file.
+// added before the first section header (at the end of a file with none).
 func SetKeyInText(text, section, key, value string) (string, Result) {
 	hasBOM := strings.HasPrefix(text, bom)
 	text = strings.TrimPrefix(text, bom)
-	wasEmpty := text == ""
-	eol := detectEOL(text)
-	keyLower := strings.ToLower(key)
-	wantSection := strings.ToLower(strings.TrimSpace(section))
-	global := section == ""
-	newLine := key + "=" + value
-
-	// out holds alternating line text and line ending, like the original's
-	// string array, so the insertion rules below can stay identical.
-	var out []string
-	var res Result
-
-	// While inside the target section its lines are buffered, so a missing
-	// key can be added at the section's end when the next header (or EOF)
-	// is reached.
-	var buf []string
-	buffering, sectionHasKey := false, false
-	var current *string // nil: before any section header
-
-	flush := func() {
-		// Insert only if the key was not found in this section, nor already
-		// handled in an earlier copy of the same section.
-		if !sectionHasKey && res.Updated == 0 && !res.Inserted {
-			// If the section's last line has no line ending (end of file
-			// without a trailing newline), add one so the new key does not
-			// get glued onto it. The original produced "A=1K=v" here.
-			if n := len(buf); n >= 2 && buf[n-1] == "" && buf[n-2] != "" {
-				buf[n-1] = eol
-			}
-			buf = append(buf, newLine, eol)
-			res.Inserted = true
-		}
-		out = append(out, buf...)
-		buf, buffering, sectionHasKey = nil, false, false
+	lines := splitLines(text)
+	// Whether the key exists anywhere in scope decides up front if a new line
+	// is needed: when a section appears twice, the key may be only in the
+	// later copy, and the earlier copy must not get one of its own.
+	_, present := GetKeyInText(text, section, key)
+	s := &setter{
+		target:  newTarget(section, key),
+		eol:     detectEOL(text),
+		newLine: key + "=" + value,
+		insert:  !present,
 	}
 
-	for _, ln := range splitLines(text) {
+	var current *string // nil: before any section header
+	for _, ln := range lines {
 		if name, ok := sectionName(ln.text); ok {
-			if buffering {
-				flush()
-			}
 			current = &name
-			if !global && strings.ToLower(name) == wantSection {
-				buffering = true
-				buf = append(buf, ln.text, ln.eol)
-			} else {
-				out = append(out, ln.text, ln.eol)
-			}
+			s.header(name, ln)
 			continue
 		}
-
-		inScope := (global && current == nil) || (!global && current != nil && strings.ToLower(*current) == wantSection)
 		content := ln.text
-		if !isBlankOrComment(content) && inScope && lineKey(content) == keyLower {
+		if s.inScope(current) && s.matches(content) {
 			// Keep everything up to the value, replace the value. (The
 			// original used String.replace with "$1" + value, which broke on
 			// values containing "$".)
 			content = keyPrefixRe.FindString(content) + value
-			res.Updated++
-			if buffering {
-				sectionHasKey = true
-			}
+			s.res.Updated++
 		}
-		if buffering {
-			buf = append(buf, content, ln.eol)
-		} else {
-			out = append(out, content, ln.eol)
-		}
+		s.emit(content, ln.eol)
 	}
+	s.finish(lines, section, text == "")
 
-	switch {
-	case buffering:
-		flush()
-	case global && res.Updated == 0:
-		lines := splitLines(text)
-		endsWithEOL := len(lines) > 1 && lines[len(lines)-1].text == ""
-		if !endsWithEOL && !wasEmpty {
-			out = append(out, eol)
-		}
-		out = append(out, newLine, eol)
-		res.Inserted = true
-	case !global && res.Updated == 0 && !res.Inserted:
-		// The section does not exist: append it. A blank line separates it
-		// from earlier content, except in an empty file.
-		if !wasEmpty && out[len(out)-1] != eol {
-			out = append(out, eol)
-		}
-		out = append(out, "["+section+"]", eol, newLine, eol)
-		res.Inserted = true
-	}
-
-	result := strings.Join(out, "")
+	result := strings.Join(s.out, "")
 	if hasBOM {
 		result = bom + result
 	}
-	return result, res
+	return result, s.res
 }
 
-// RemoveKeyInText removes every occurrence of key in section and returns the
-// new text and how many lines were removed.
-func RemoveKeyInText(text, section, key string) (string, int) {
-	hasBOM := strings.HasPrefix(text, bom)
-	text = strings.TrimPrefix(text, bom)
-	keyLower := strings.ToLower(key)
-	wantSection := strings.ToLower(strings.TrimSpace(section))
-	global := section == ""
+// setter holds SetKeyInText's state while it walks the file.
+//
+// out holds alternating line text and line ending, like the original's string
+// array, so the insertion rules stay identical. While inside the target
+// section its lines are buffered in buf, so a missing key can be added at the
+// section's end when the next header (or EOF) is reached.
+type setter struct {
+	target
+	eol, newLine string
+	out, buf     []string
+	buffering    bool
+	insert       bool // the key is missing everywhere in scope: add it once
+	res          Result
+}
 
-	var sb strings.Builder
-	removed := 0
-	var current *string
-	for _, ln := range splitLines(text) {
-		if name, ok := sectionName(ln.text); ok {
-			current = &name
-		} else if !isBlankOrComment(ln.text) && lineKey(ln.text) == keyLower {
-			inScope := (global && current == nil) || (!global && current != nil && strings.ToLower(*current) == wantSection)
-			if inScope {
-				removed++
-				continue
-			}
+func (s *setter) emit(text, eol string) {
+	if s.buffering {
+		s.buf = append(s.buf, text, eol)
+	} else {
+		s.out = append(s.out, text, eol)
+	}
+}
+
+// header handles a section header line: it closes a buffered target section
+// and starts buffering if this header opens one. A missing global key goes in
+// before the first header, since anything after it belongs to a section.
+func (s *setter) header(name string, ln line) {
+	if s.global && s.insert && !s.res.Inserted {
+		s.insertGlobal()
+	}
+	if s.buffering {
+		s.flush()
+	}
+	s.buffering = s.isSection(name)
+	s.emit(ln.text, ln.eol)
+}
+
+// flush writes the buffered target section, adding the key at its end if it
+// is missing and was not already added to an earlier copy of the section.
+func (s *setter) flush() {
+	if s.insert && !s.res.Inserted {
+		// If the section's last line has no line ending (end of file without
+		// a trailing newline), add one so the new key does not get glued onto
+		// it. The original produced "A=1K=v" here.
+		if n := len(s.buf); n >= 2 && s.buf[n-1] == "" && s.buf[n-2] != "" {
+			s.buf[n-1] = s.eol
 		}
-		sb.WriteString(ln.text)
-		sb.WriteString(ln.eol)
+		s.buf = append(s.buf, s.newLine, s.eol)
+		s.res.Inserted = true
 	}
-	if hasBOM {
-		return bom + sb.String(), removed
+	s.out = append(s.out, s.buf...)
+	s.buf, s.buffering = nil, false
+}
+
+// insertGlobal adds the key at the end of the global area, before any blank
+// lines that separate it from the first section.
+func (s *setter) insertGlobal() {
+	i := len(s.out)
+	for i >= 2 && strings.TrimSpace(s.out[i-2]) == "" {
+		i -= 2
 	}
-	return sb.String(), removed
+	s.out = append(s.out[:i], append([]string{s.newLine, s.eol}, s.out[i:]...)...)
+	s.res.Inserted = true
+}
+
+// finish handles end of file: a buffered section is flushed, and a key or
+// section that was never found is appended.
+func (s *setter) finish(lines []line, section string, wasEmpty bool) {
+	switch {
+	case s.buffering:
+		s.flush()
+	case s.global && s.insert && !s.res.Inserted:
+		endsWithEOL := len(lines) > 1 && lines[len(lines)-1].text == ""
+		if !endsWithEOL && !wasEmpty {
+			s.out = append(s.out, s.eol)
+		}
+		s.out = append(s.out, s.newLine, s.eol)
+		s.res.Inserted = true
+	case !s.global && s.insert && !s.res.Inserted:
+		// The section does not exist: append it, starting on a new line. When
+		// the file ends with a newline this leaves a blank line before it.
+		if !wasEmpty && s.out[len(s.out)-1] != s.eol {
+			s.out = append(s.out, s.eol)
+		}
+		s.out = append(s.out, "["+section+"]", s.eol, s.newLine, s.eol)
+		s.res.Inserted = true
+	}
 }
 
 // GetKeyInText returns the value of key in section (the last occurrence wins),
 // with surrounding spaces trimmed.
 func GetKeyInText(text, section, key string) (string, bool) {
 	text = strings.TrimPrefix(text, bom)
-	keyLower := strings.ToLower(key)
-	wantSection := strings.ToLower(strings.TrimSpace(section))
-	global := section == ""
+	t := newTarget(section, key)
 
 	value, found := "", false
 	var current *string
@@ -242,8 +273,7 @@ func GetKeyInText(text, section, key string) (string, bool) {
 			current = &name
 			continue
 		}
-		inScope := (global && current == nil) || (!global && current != nil && strings.ToLower(*current) == wantSection)
-		if inScope && !isBlankOrComment(ln.text) && lineKey(ln.text) == keyLower {
+		if t.inScope(current) && t.matches(ln.text) {
 			value = strings.TrimSpace(strings.TrimPrefix(ln.text, keyPrefixRe.FindString(ln.text)))
 			found = true
 		}
@@ -271,21 +301,6 @@ func SetKey(path, section, key, value string, opts Options) (Result, string, err
 	updated, res := SetKeyInText(string(data), section, key, value)
 	backup, err := writeWithBackup(path, data, updated, opts)
 	return res, backup, err
-}
-
-// RemoveKey is RemoveKeyInText applied to a file. The file is only written
-// (and backed up) when something was removed.
-func RemoveKey(path, section, key string, opts Options) (int, string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0, "", err
-	}
-	updated, removed := RemoveKeyInText(string(data), section, key)
-	if removed == 0 {
-		return 0, "", nil
-	}
-	backup, err := writeWithBackup(path, data, updated, opts)
-	return removed, backup, err
 }
 
 // GetKey is GetKeyInText applied to a file.

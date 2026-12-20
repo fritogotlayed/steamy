@@ -91,6 +91,10 @@ func NewRootCmd(app *App) *cobra.Command {
 	return root
 }
 
+// noticeWait is how long Main waits, after the command finishes, for the
+// background update check. Tests shorten it.
+var noticeWait = 2 * time.Second
+
 // Main runs steamy with the given arguments and returns the exit code.
 func Main(app *App, args []string) int {
 	root := NewRootCmd(app)
@@ -106,9 +110,8 @@ func Main(app *App, args []string) int {
 	ctx := context.Background()
 	if checking {
 		go func() {
-			c := selfupdate.Checker{Client: app.GitHub, CacheDir: selfupdate.DefaultCacheDir(), Current: version.Version}
-			n, _ := c.Check(ctx)
-			notices <- n
+			c := selfupdate.Checker{Client: app.GitHub, CacheDir: app.cacheDir(), Current: version.Version}
+			notices <- c.Check(ctx)
 		}()
 	}
 
@@ -126,7 +129,7 @@ func Main(app *App, args []string) int {
 				_, _ = fmt.Fprintf(app.Err, "Run \"steamy update\" to update, or download from: %s\n", n.ReleaseURL)
 				_, _ = fmt.Fprintln(app.Err, "To suppress this notice, set STEAMY_NO_UPDATE_CHECK=1")
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(noticeWait):
 			// Never hold up the user for the notice.
 		}
 	}

@@ -2,7 +2,6 @@ package steam
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,8 +15,8 @@ import (
 // compatibility tool selected for all titles in Settings > Compatibility.
 const DefaultToolAppID = "0"
 
-// IgnoredToolDirs are compatibilitytools.d entries steamy never lists or prunes.
-var IgnoredToolDirs = []string{"LegacyRuntime"}
+// ignoredToolDirs are compatibilitytools.d entries steamy never lists or prunes.
+var ignoredToolDirs = []string{"LegacyRuntime"}
 
 // CompatToolMappings reads which compatibility tool each app is forced to use
 // from config.vdf, keyed by app id. Key "0" is the global default.
@@ -59,10 +58,10 @@ func (t CompatTool) Matches(name string) bool {
 	return name == t.Dir || slices.Contains(t.Names, name)
 }
 
-// InstalledCompatTools lists the tool directories in dir, sorted by name.
-// A missing directory means nothing is installed yet, not an error (the
+// InstalledCompatTools lists the tool directories in dir, sorted by name,
+// leaving out ignoredToolDirs. A missing directory means nothing is installed yet, not an error (the
 // original crashed here on a fresh Steam install).
-func InstalledCompatTools(dir string, ignore []string) ([]CompatTool, error) {
+func InstalledCompatTools(dir string) ([]CompatTool, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -72,7 +71,7 @@ func InstalledCompatTools(dir string, ignore []string) ([]CompatTool, error) {
 	}
 	var tools []CompatTool
 	for _, entry := range entries {
-		if slices.Contains(ignore, entry.Name()) {
+		if slices.Contains(ignoredToolDirs, entry.Name()) {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
@@ -185,16 +184,4 @@ func DirSize(dir string) (int64, error) {
 		return nil
 	})
 	return total, err
-}
-
-// HumanSize formats a byte count like the original: "1.50 GB".
-func HumanSize(size int64) string {
-	units := []string{"B", "KB", "MB", "GB", "TB"}
-	f := float64(size)
-	i := 0
-	for f > 1024 && i < len(units)-1 {
-		f /= 1024
-		i++
-	}
-	return fmt.Sprintf("%.2f %s", f, units[i])
 }

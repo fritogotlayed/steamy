@@ -20,6 +20,7 @@ import (
 	"github.com/fritogotlayed/steamy/internal/apperr"
 	"github.com/fritogotlayed/steamy/internal/logx"
 	"github.com/fritogotlayed/steamy/internal/release"
+	"github.com/fritogotlayed/steamy/internal/selfupdate"
 	"github.com/fritogotlayed/steamy/internal/steam"
 	"github.com/fritogotlayed/steamy/internal/ui"
 	"golang.org/x/term"
@@ -44,6 +45,7 @@ type App struct {
 	Getenv     func(string) string
 	Home       string
 	GOOS       string
+	GOARCH     string
 	GitHub     *release.Client
 	HTTP       *http.Client
 	Prompt     ui.Prompter
@@ -64,6 +66,7 @@ func NewApp() *App {
 		Getenv:     os.Getenv,
 		Home:       home,
 		GOOS:       runtime.GOOS,
+		GOARCH:     runtime.GOARCH,
 		GitHub:     release.NewClient(api),
 		HTTP:       downloads,
 		Prompt:     ui.Terminal{},
@@ -71,6 +74,10 @@ func NewApp() *App {
 		Executable: os.Executable,
 	}
 }
+
+// cacheDir is where the update check is cached, for this App's OS and
+// environment.
+func (a *App) cacheDir() string { return selfupdate.CacheDir(a.GOOS, a.Getenv) }
 
 // options are the flags every command shares.
 type options struct {
@@ -183,6 +190,3 @@ func (execRunner) ProcessRunning(name string) (bool, error) {
 			fmt.Sprintf("Failed to check for running process with pgrep: '%s'", name)).Wrap(err)
 	}
 }
-
-// goarch is a variable so tests could override it; it is runtime.GOARCH.
-var goarch = func() string { return runtime.GOARCH }

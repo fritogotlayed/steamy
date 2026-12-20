@@ -81,16 +81,6 @@ func (u Updater) Apply(ctx context.Context, rel *release.Release, goos, goarch s
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(u.Exe), ".steamy-update-*")
-	if err != nil {
-		return fmt.Errorf("cannot write next to %s: %w", u.Exe, err)
-	}
-	defer func() {
-		if err != nil {
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-
 	written := int64(0)
 	progress := func(n int64) {
 		written = n
@@ -98,30 +88,32 @@ func (u Updater) Apply(ctx context.Context, rel *release.Release, goos, goarch s
 			u.Progress(n)
 		}
 	}
-	_, err = release.Download(ctx, u.HTTP, asset.BrowserDownloadURL, tmp, progress)
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
+	tmp, _, err := release.DownloadToTemp(ctx, u.HTTP, asset.BrowserDownloadURL, filepath.Dir(u.Exe), ".steamy-update-*", progress)
 	if err != nil {
 		return apperr.New(apperr.ExternalDependency, "failed to download update").Wrap(err)
 	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp)
+		}
+	}()
 	if asset.Size > 0 && written != asset.Size {
 		return apperr.New(apperr.ExternalDependency,
 			fmt.Sprintf("download incomplete: got %d of %d bytes", written, asset.Size))
 	}
 
 	// Keep the old binary's permission bits, but always make it executable.
-	if err = os.Chmod(tmp.Name(), info.Mode().Perm()|0o755); err != nil {
+	if err = os.Chmod(tmp, info.Mode().Perm()|0o755); err != nil {
 		return err
 	}
 	validate := u.Validate
 	if validate == nil {
 		validate = runVersion
 	}
-	if err = validate(tmp.Name()); err != nil {
+	if err = validate(tmp); err != nil {
 		return apperr.New(apperr.ExternalDependency, "downloaded binary failed validation").Wrap(err)
 	}
-	return os.Rename(tmp.Name(), u.Exe)
+	return os.Rename(tmp, u.Exe)
 }
 
 func runVersion(path string) error {
