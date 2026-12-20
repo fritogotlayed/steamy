@@ -40,6 +40,7 @@ make test         # tests with the race detector
 make lint         # golangci-lint
 make build-all    # all release binaries
 make install      # build and install to ~/.local/bin/steamy
+make              # list every target
 ```
 
 `make install` is the quick way to try unreleased changes: it overwrites your
