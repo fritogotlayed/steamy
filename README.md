@@ -15,13 +15,16 @@ Steamy is written in Go. Versions up to v0.1.x were written in Deno/TypeScript;
 
 ## Installation
 
-Download the binary for your platform from the
-[releases page](https://github.com/fritogotlayed/steamy/releases), rename it to
-`steamy`, make it executable and put it on your `PATH`:
+On Linux (x86_64), download the latest release straight into `~/.local/bin`:
 
 ```bash
-install -m 755 steamy-linux-x86_64 ~/.local/bin/steamy
+curl -L -o ~/.local/bin/steamy https://github.com/fritogotlayed/steamy/releases/latest/download/steamy-linux-x86_64 && chmod +x ~/.local/bin/steamy
 ```
+
+For other platforms, swap the file name for `steamy-linux-arm64`,
+`steamy-mac-x86_64` or `steamy-mac-arm64`, or download it from the
+[releases page](https://github.com/fritogotlayed/steamy/releases). Make sure
+`~/.local/bin` is on your `PATH`.
 
 Each release includes a `SHA256SUMS` file to verify the download. Once
 installed, `steamy update` keeps it current, and replaces the binary where it
