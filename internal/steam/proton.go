@@ -116,13 +116,30 @@ type ToolUsage struct {
 // ToolUsages joins installed apps with the configured tool mappings. When a
 // global default tool is set, it is included as a usage with AppID "0", so
 // that the tool Steam falls back to is never considered unused.
+//
+// Mappings for apps steamy cannot see are kept too: non-Steam shortcuts, games
+// in a library on an unplugged drive, or games uninstalled since. Pruning a
+// tool one of them uses would break it, so they count as users. (The original
+// ignored them.)
 func ToolUsages(apps []App, mappings map[string]string) []ToolUsage {
 	var out []ToolUsage
 	if tool, ok := mappings[DefaultToolAppID]; ok {
 		out = append(out, ToolUsage{AppID: DefaultToolAppID, Name: "Steam default (all other titles)", Tool: tool})
 	}
+	known := map[string]bool{DefaultToolAppID: true}
 	for _, a := range apps {
+		known[a.AppID] = true
 		out = append(out, ToolUsage{AppID: a.AppID, Name: a.Name, Tool: mappings[a.AppID]})
+	}
+	var others []string
+	for id, tool := range mappings {
+		if !known[id] && tool != "" {
+			others = append(others, id)
+		}
+	}
+	sort.Strings(others) // map order is random; keep the output stable
+	for _, id := range others {
+		out = append(out, ToolUsage{AppID: id, Name: "App " + id + " (not installed, or a non-Steam game)", Tool: mappings[id]})
 	}
 	return out
 }

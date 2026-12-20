@@ -157,18 +157,20 @@ func (a *App) protonPrune(o *options) error {
 		return err
 	}
 
+	// Defence in depth: only ever delete a direct child of
+	// compatibilitytools.d that was offered as unused. Check every selection
+	// before deleting any, so a bad one does not leave a partial removal.
 	var total int64
 	for _, v := range selected {
+		path := filepath.Join(st.dir, v)
+		if filepath.Dir(path) != st.dir || !containsDir(unused, v) {
+			return fmt.Errorf("refusing to remove %s: it was not offered as unused", path)
+		}
 		total += sizes[v]
 	}
 	log.Info("Removing Proton versions: %s for a total recovery of %s", strings.Join(selected, ", "), steam.HumanSize(total))
 	for _, v := range selected {
 		path := filepath.Join(st.dir, v)
-		// Defence in depth: only ever delete a direct child of
-		// compatibilitytools.d that was offered as unused.
-		if filepath.Dir(path) != st.dir || !containsDir(unused, v) {
-			return fmt.Errorf("refusing to remove %s", path)
-		}
 		log.Debug("Removing Proton version %s @ %s", v, path)
 		if err := os.RemoveAll(path); err != nil {
 			return err
@@ -207,7 +209,7 @@ func (a *App) protonDownload(ctx context.Context, o *options) error {
 	rel, err := a.GitHub.Newest(ctx, protonOwner, protonRepo)
 	if err != nil {
 		return apperr.New(apperr.ExternalDependency, "Failed to fetch releases from GitHub").Wrap(err).
-			WithHint("Re-run with --verbose for more details, or try again later if rate-limited.")
+			WithHint("Check your internet connection, or try again later if GitHub is rate-limiting requests.")
 	}
 
 	arch := release.HostArch()

@@ -56,6 +56,13 @@ func TestSetKeyInText(t *testing.T) {
 		},
 		// Additional coverage.
 		{
+			name:    "global key in a file without a trailing newline",
+			in:      "Name=Game",
+			section: "", key: "Version", value: "1",
+			want:    "Name=Game\nVersion=1\n",
+			wantRes: Result{Inserted: true},
+		},
+		{
 			name:    "updates every occurrence of a repeated key in the section",
 			in:      "[A]\nK=1\nK=2\n[B]\nK=3\n",
 			section: "A", key: "K", value: "9",

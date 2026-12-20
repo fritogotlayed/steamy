@@ -34,6 +34,8 @@ Commands, flags, aliases and exit codes are the same, with these changes:
 - `launch` exits with code 2 when Steam is not running (it exited 0).
 - `proton prune` no longer offers the Proton version Steam uses by default for
   all titles, and `proton list` shows it as "Steam default (all other titles)".
+- `proton prune` also keeps versions forced on games steamy cannot see:
+  non-Steam games, games on an unplugged drive, or games uninstalled since.
 - `update` on a locally built binary says it is a development build.
 
 **Fixed**

@@ -122,6 +122,8 @@ func TestDownloadAndChecksum(t *testing.T) {
 			fmt.Fprint(w, payload)
 		case "/file.sha512sum":
 			fmt.Fprintf(w, "%s  file\n", strings.ToUpper(digest))
+		case "/empty.sha512sum":
+			fmt.Fprint(w, "  \n")
 		default:
 			http.Error(w, "gone", http.StatusGone)
 		}
@@ -142,6 +144,11 @@ func TestDownloadAndChecksum(t *testing.T) {
 	want, err := FetchChecksum(ctx, srv.Client(), srv.URL+"/file.sha512sum")
 	if err != nil || want != digest {
 		t.Errorf("FetchChecksum() = %s, %v", want, err)
+	}
+
+	// An empty checksum file must not count as a match for anything.
+	if got, err := FetchChecksum(ctx, srv.Client(), srv.URL+"/empty.sha512sum"); err == nil {
+		t.Errorf("FetchChecksum(empty) = %q, want an error", got)
 	}
 
 	if _, err := Download(ctx, srv.Client(), srv.URL+"/missing", &sb, nil); err == nil {

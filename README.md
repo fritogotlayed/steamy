@@ -94,7 +94,7 @@ By default steamy picks the install Steam last ran from. Override it with:
 | Code | Meaning |
 |---|---|
 | 1 | Other error |
-| 2 | Steam not found (or not running, for `launch`) |
+| 2 | Steam not found (or not running, for `launch`), or a usage error such as an unknown command or flag |
 | 3 | Game name is ambiguous |
 | 4 | Unsupported OS |
 | 5 | Game (or its Proton prefix) not found |

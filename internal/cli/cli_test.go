@@ -54,10 +54,11 @@ func (f *fakeRunner) Run(name string, args ...string) error {
 func (f *fakeRunner) ProcessRunning(string) (bool, error) { return f.running, nil }
 
 type fakePrompter struct {
-	selects []string
-	multi   []string
-	inputs  []string
-	confirm bool
+	selects  []string
+	multi    []string
+	multiErr error
+	inputs   []string
+	confirm  bool
 }
 
 func (f *fakePrompter) Select(string, []ui.Option) (string, error) {
@@ -69,7 +70,7 @@ func (f *fakePrompter) Select(string, []ui.Option) (string, error) {
 	return v, nil
 }
 
-func (f *fakePrompter) MultiSelect(string, []ui.Option) ([]string, error) { return f.multi, nil }
+func (f *fakePrompter) MultiSelect(string, []ui.Option) ([]string, error) { return f.multi, f.multiErr }
 func (f *fakePrompter) Confirm(string) (bool, error)                      { return f.confirm, nil }
 
 func (f *fakePrompter) Input(string, func(string) error) (string, error) {
@@ -173,6 +174,18 @@ func TestLaunchFindsGamesInOtherLibraries(t *testing.T) {
 	}
 }
 
+func TestLaunchVerboseWaitsForSteam(t *testing.T) {
+	f := newFixture(t)
+	// With -v the launcher runs in the foreground so its output is shown.
+	if code := f.run("launch", "-v", "red", "dead"); code != 0 {
+		t.Fatalf("exit %d: %s", code, f.err)
+	}
+	want := [][]string{{"flatpak", "run", steam.FlatpakAppID, "-applaunch", "1174180"}}
+	if !reflect.DeepEqual(f.runner.ran, want) || len(f.runner.started) != 0 {
+		t.Errorf("ran %v, started %v; want ran %v", f.runner.ran, f.runner.started, want)
+	}
+}
+
 func TestLaunchErrors(t *testing.T) {
 	f := newFixture(t)
 	if code := f.run("launch", "counter"); code != 3 {
@@ -187,8 +200,8 @@ func TestLaunchErrors(t *testing.T) {
 	if code := f.run("launch", "portal"); code != 5 {
 		t.Errorf("not found: exit %d, want 5", code)
 	}
-	if code := f.run("launch"); code != 1 {
-		t.Errorf("no name: exit %d, want 1", code)
+	if code := f.run("launch"); code != 2 {
+		t.Errorf("no name: exit %d, want 2 (usage error)", code)
 	}
 
 	f.runner.running = false
@@ -341,11 +354,53 @@ func TestProtonPrune(t *testing.T) {
 		t.Errorf("second prune: exit %d, out %s", code, f.out)
 	}
 
-	// A selection that was never offered is refused.
+	// A selection that was never offered is refused, and nothing is removed,
+	// not even the valid selection that came before it.
 	writeFile(t, filepath.Join(tools, "Unused", "proton"), "x")
-	f.prompt.multi = []string{"GE-Proton11-1"}
-	if code := f.run("proton", "prune"); code == 0 {
-		t.Error("prune removed a tool that is in use")
+	f.prompt.multi = []string{"Unused", "GE-Proton11-1"}
+	if code := f.run("proton", "prune"); code == 0 || !strings.Contains(f.err.String(), "refusing to remove") {
+		t.Errorf("in-use selection: exit %d, stderr %s", code, f.err)
+	}
+	for _, tool := range []string{"Unused", "GE-Proton11-1"} {
+		if _, err := os.Stat(filepath.Join(tools, tool, "proton")); err != nil {
+			t.Errorf("%s was removed: %v", tool, err)
+		}
+	}
+
+	// Ctrl+C or Esc at the prompt removes nothing and is not an error.
+	f.prompt.multi, f.prompt.multiErr = []string{"Unused"}, ui.ErrCancelled
+	if code := f.run("proton", "prune"); code != 0 || !strings.Contains(f.out.String(), "Nothing removed") {
+		t.Errorf("cancelled prompt: exit %d, out %s", code, f.out)
+	}
+	if _, err := os.Stat(filepath.Join(tools, "Unused")); err != nil {
+		t.Errorf("Unused removed after cancelling: %v", err)
+	}
+}
+
+func TestProtonPruneKeepsToolsOfGamesSteamyCannotSee(t *testing.T) {
+	f := newFixture(t)
+	// GE-Proton9-1 is forced on an app with no manifest here (a non-Steam
+	// shortcut, or a game on an unplugged drive).
+	writeFile(t, filepath.Join(f.root, "config", "config.vdf"), `"InstallConfigStore" { "Software" { "Valve" { "Steam" {
+		"CompatToolMapping" {
+			"10" { "name" "GE-Proton10-25" }
+			"20" { "name" "GE-Proton11-1" }
+			"3000000000" { "name" "GE-Proton9-1" }
+		}
+	} } } }`)
+	if code := f.run("proton", "prune"); code != 0 || !strings.Contains(f.out.String(), "No unused Proton versions found!") {
+		t.Errorf("exit %d, out %s", code, f.out)
+	}
+	if code := f.run("proton", "list"); code != 0 || !strings.Contains(f.out.String(), "App 3000000000") {
+		t.Errorf("list: exit %d, out %s", code, f.out)
+	}
+}
+
+func TestProtonCorruptConfig(t *testing.T) {
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.root, "config", "config.vdf"), `"InstallConfigStore" { "Software" {`)
+	if code := f.run("proton", "list"); code != 2 || !strings.Contains(f.err.String(), "Failed to access Steam directory") {
+		t.Errorf("exit %d, stderr %s", code, f.err)
 	}
 }
 
@@ -528,6 +583,47 @@ func TestProtonDownloadRefusesToOverwrite(t *testing.T) {
 	}
 }
 
+func TestProtonDownloadFailures(t *testing.T) {
+	arch := release.HostArch()
+	tests := []struct {
+		name     string
+		releases string // body of the releases list; "" means HTTP 500
+		wantErr  string
+	}{
+		{"release list unavailable", "", "Failed to fetch releases from GitHub"},
+		{"no tarball for this machine", `[{"tag_name":"GE-Proton12-9","published_at":"2026-12-01T00:00:00Z","html_url":"x","assets":[
+			{"name":"GE-Proton12-9.zip","browser_download_url":"/dl/zip"}]}]`, "No Proton tarball found"},
+		{"tarball download fails", `[{"tag_name":"GE-Proton12-9","published_at":"2026-12-01T00:00:00Z","html_url":"x","assets":[
+			{"name":"GE-Proton12-9-` + arch + `.tar.gz","browser_download_url":"URL/dl/tarball"}]}]`, "Download failed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/repos/GloriousEggroll/proton-ge-custom/releases" && tt.releases != "" {
+					fmt.Fprint(w, strings.ReplaceAll(tt.releases, "URL", srv.URL))
+					return
+				}
+				http.Error(w, "nope", http.StatusInternalServerError)
+			}))
+			t.Cleanup(srv.Close)
+			f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
+			f.app.HTTP = srv.Client()
+
+			if code := f.run("proton", "download"); code != 6 || !strings.Contains(f.err.String(), tt.wantErr) {
+				t.Fatalf("exit %d, stderr %s", code, f.err)
+			}
+			entries, _ := os.ReadDir(filepath.Join(f.root, "compatibilitytools.d"))
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), ".steamy-") {
+					t.Errorf("temporary file left behind: %s", e.Name())
+				}
+			}
+		})
+	}
+}
+
 func TestProtonDownloadBrokenTarballLeavesNothing(t *testing.T) {
 	f := newFixture(t)
 	tag := "GE-Proton12-4"
@@ -619,6 +715,17 @@ func TestUpdate(t *testing.T) {
 	}
 }
 
+func TestUpdateCheckFails(t *testing.T) {
+	f := newFixture(t)
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	if code := f.run("update"); code != 6 || !strings.Contains(f.err.String(), "Failed to check for updates") {
+		t.Errorf("exit %d, stderr %s", code, f.err)
+	}
+}
+
 func TestUpdateSourceBuildAsksFirst(t *testing.T) {
 	f := newFixture(t)
 	binary := "#!/bin/sh\nexit 0\n"
@@ -680,14 +787,14 @@ func TestMainShowsUpdateNotice(t *testing.T) {
 
 func TestMainMisc(t *testing.T) {
 	f := newFixture(t)
-	if code := f.run(); code != 1 || !strings.Contains(f.err.String(), "missing sub-command") {
+	// Usage errors exit 2, like the original's cliffy ValidationError.
+	if code := f.run(); code != 2 || !strings.Contains(f.err.String(), "missing sub-command") {
 		t.Errorf("no args: exit %d, stderr %s", code, f.err)
 	}
-	if code := f.run("proton"); code != 1 {
-		t.Errorf("proton without sub-command: exit %d", code)
-	}
-	if code := f.run("bogus"); code != 1 {
-		t.Errorf("unknown command: exit %d", code)
+	for _, args := range [][]string{{"proton"}, {"bogus"}, {"launch"}, {"proton", "list", "--bogus"}, {"update", "extra"}} {
+		if code := f.run(args...); code != 2 {
+			t.Errorf("%v: exit %d, want 2 (stderr %s)", args, code, f.err)
+		}
 	}
 	if code := f.run("-V"); code != 0 || !strings.Contains(f.out.String(), version.Version) {
 		t.Errorf("-V: exit %d, out %s", code, f.out)
@@ -703,14 +810,17 @@ func TestMainMisc(t *testing.T) {
 func TestShouldCheckForUpdate(t *testing.T) {
 	orig := version.Version
 	t.Cleanup(func() { version.Version = orig })
-	app := &App{Getenv: func(string) string { return "" }}
+	app := &App{Getenv: func(string) string { return "" }, Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}
+	root := NewRootCmd(app)
 
 	version.Version = "v1.0.0"
-	if !shouldCheckForUpdate(app, []string{"launch"}) {
+	if !shouldCheckForUpdate(app, root, []string{"launch"}) {
 		t.Error("release build should check")
 	}
-	if shouldCheckForUpdate(app, []string{"update"}) {
-		t.Error("update command should not check")
+	for _, args := range [][]string{{"update"}, {"-v", "update"}, {"--steam", "native", "update"}} {
+		if shouldCheckForUpdate(app, root, args) {
+			t.Errorf("%v should not check (it would announce the version just installed)", args)
+		}
 	}
 	app.Getenv = func(k string) string {
 		if k == "STEAMY_NO_UPDATE_CHECK" {
@@ -718,12 +828,12 @@ func TestShouldCheckForUpdate(t *testing.T) {
 		}
 		return ""
 	}
-	if shouldCheckForUpdate(app, nil) {
+	if shouldCheckForUpdate(app, root, nil) {
 		t.Error("STEAMY_NO_UPDATE_CHECK=1 should disable the check")
 	}
 	version.Version = "dev"
 	app.Getenv = func(string) string { return "" }
-	if shouldCheckForUpdate(app, nil) {
+	if shouldCheckForUpdate(app, root, nil) {
 		t.Error("dev build should not check")
 	}
 }

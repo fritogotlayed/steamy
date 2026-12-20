@@ -142,13 +142,17 @@ Behaviour changes, each covered by a test:
     link.
 20. **API requests time out after 15 seconds**, so a hung GitHub connection
     cannot hang the CLI.
+21. **`proton prune` could delete a Proton version still in use** by a game
+    steamy cannot see: a non-Steam shortcut, a game on an unplugged drive.
+    Every tool mapping in `config.vdf` now counts as a user, and a selection
+    is checked in full before anything is deleted.
 
 Kept as they were, on purpose:
 
 - The INI rules: case-insensitive matching, new keys appended at the end of
   their section (after any trailing blank line, as the original's tests
   expect), and backups named `<file>.bak.<ISO timestamp>`.
-- Exit codes, command names and aliases, the `-a/--appId`, `-v/--verbose` and
+- Exit codes (usage errors exit 2, as cliffy did), command names and aliases, the `-a/--appId`, `-v/--verbose` and
   `-V/--version` flags, and the update cache file format, so the Go and Deno
   builds can share the cache.
 - `proton download` takes the newest release including pre-releases, as the

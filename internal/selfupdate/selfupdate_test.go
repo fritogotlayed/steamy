@@ -143,6 +143,20 @@ func TestCheckerUsesCache(t *testing.T) {
 	}
 }
 
+func TestCheckerNetworkFailureMeansNoNotice(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	dir := t.TempDir()
+	c := Checker{Client: &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}, CacheDir: dir, Current: "v0.2.0"}
+	if n, ok := c.Check(context.Background()); ok || n != nil {
+		t.Errorf("Check() = %+v, %v; want no notice", n, ok)
+	}
+	// A failed check is not cached, so the next run tries again.
+	if _, ok := ReadCache(dir, DefaultTTL, time.Now()); ok {
+		t.Error("a failed check was cached")
+	}
+}
+
 func TestAssetName(t *testing.T) {
 	if n, err := AssetName("linux", "amd64"); err != nil || n != "steamy-linux-x86_64" {
 		t.Errorf("AssetName(linux/amd64) = %s, %v", n, err)
@@ -218,6 +232,22 @@ func TestApply(t *testing.T) {
 		u := Updater{HTTP: srv.Client(), Exe: exe, Validate: func(string) error { return nil }}
 		if err := u.Apply(context.Background(), rel, "linux", "amd64"); err == nil {
 			t.Fatal("Apply() should fail on a short download")
+		}
+		assertOnlyFile(t, filepath.Dir(exe))
+	})
+
+	t.Run("download failure keeps the old binary", func(t *testing.T) {
+		exe, rel := setup(t, 0)
+		rel.Assets[0].BrowserDownloadURL = srv.URL + "/missing"
+		failing := httptest.NewServer(http.NotFoundHandler())
+		defer failing.Close()
+		rel.Assets[0].BrowserDownloadURL = failing.URL + "/bin"
+		u := Updater{HTTP: failing.Client(), Exe: exe, Validate: func(string) error { return nil }}
+		if err := u.Apply(context.Background(), rel, "linux", "amd64"); err == nil {
+			t.Fatal("Apply() should fail when the download fails")
+		}
+		if got, _ := os.ReadFile(exe); string(got) != "old" {
+			t.Errorf("binary changed to %q", got)
 		}
 		assertOnlyFile(t, filepath.Dir(exe))
 	})

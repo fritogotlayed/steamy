@@ -142,6 +142,12 @@ func TestLocateExplicitRoot(t *testing.T) {
 	}
 }
 
+func TestLocateNothingInstalled(t *testing.T) {
+	if _, _, err := (Locator{Home: t.TempDir()}).Locate(); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Locate() error = %v, want ErrNotFound", err)
+	}
+}
+
 func TestLocateMissingPreference(t *testing.T) {
 	home := t.TempDir()
 	mkdir(t, filepath.Join(home, ".local", "share", "Steam", "steamapps"))
@@ -285,6 +291,25 @@ func TestScanAppsSkipsMissingSecondaryLibrary(t *testing.T) {
 	// One for the corrupt manifest, one for the missing library.
 	if len(warnings) != 2 {
 		t.Errorf("warnings = %v, want 2", warnings)
+	}
+}
+
+func TestScanAppsSkipsIncompleteManifests(t *testing.T) {
+	in, _ := fakeSteam(t)
+	sa := filepath.Join(in.Root, "steamapps")
+	write(t, filepath.Join(sa, "appmanifest_5.acf"), `"SomethingElse" { "appid" "5" }`)
+	write(t, filepath.Join(sa, "appmanifest_6.acf"), `"AppState" { "name" "No id" }`)
+	var warnings []error
+	apps, err := ScanApps([]Library{{Path: in.Root}}, func(err error) { warnings = append(warnings, err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apps) != 1 || apps[0].AppID != "1174180" {
+		t.Errorf("ScanApps() = %+v, want only the valid manifest", apps)
+	}
+	// The corrupt manifest from fakeSteam plus these two.
+	if len(warnings) != 3 {
+		t.Errorf("warnings = %v, want 3", warnings)
 	}
 }
 
@@ -462,7 +487,7 @@ func TestToolUsagesAndUnused(t *testing.T) {
 	mappings := map[string]string{"0": "GE-Default", "1": "Proton-8.0", "3": "Proton-8.0", "404": "Proton-6.0"}
 
 	usages := ToolUsages(apps, mappings)
-	if len(usages) != 4 || usages[0].AppID != "0" {
+	if len(usages) != 5 || usages[0].AppID != "0" || usages[4].AppID != "404" {
 		t.Fatalf("ToolUsages() = %+v", usages)
 	}
 
@@ -471,8 +496,10 @@ func TestToolUsagesAndUnused(t *testing.T) {
 	for _, tool := range UnusedTools(tools, usages) {
 		unused = append(unused, tool.Dir)
 	}
-	// Proton-6.0 is only mapped by an app that is no longer installed.
-	if want := []string{"Proton-7.0", "Proton-6.0"}; !reflect.DeepEqual(unused, want) {
+	// Proton-6.0 is mapped by an app steamy cannot see (uninstalled, on an
+	// unplugged drive, or a non-Steam game), so it is kept. The original
+	// offered it for removal.
+	if want := []string{"Proton-7.0"}; !reflect.DeepEqual(unused, want) {
 		t.Errorf("UnusedTools() = %v, want %v", unused, want)
 	}
 

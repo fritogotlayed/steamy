@@ -2,12 +2,28 @@ package ui
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/huh"
 )
+
+func TestMapAbort(t *testing.T) {
+	if err := mapAbort(huh.ErrUserAborted); !errors.Is(err, ErrCancelled) {
+		t.Errorf("mapAbort(ErrUserAborted) = %v, want ErrCancelled", err)
+	}
+	other := errors.New("boom")
+	if err := mapAbort(other); !errors.Is(err, other) || errors.Is(err, ErrCancelled) {
+		t.Errorf("mapAbort(other) = %v, want it unchanged", err)
+	}
+	if err := mapAbort(nil); err != nil {
+		t.Errorf("mapAbort(nil) = %v", err)
+	}
+}
 
 func TestTable(t *testing.T) {
 	out := Table([]string{"AppId", "Name"}, [][]string{{"1174180", "Red Dead Redemption 2"}})

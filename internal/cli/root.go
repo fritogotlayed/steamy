@@ -15,7 +15,40 @@ import (
 )
 
 // errMissingSubcommand matches the original's "Missing sub-command" error.
-var errMissingSubcommand = errors.New("missing sub-command")
+var errMissingSubcommand = usageError{errors.New("missing sub-command")}
+
+// usageError is a command-line mistake: an unknown command or flag, a missing
+// argument or sub-command. Like the original's cliffy ValidationError, it
+// exits with code 2.
+type usageError struct{ err error }
+
+func (e usageError) Error() string { return e.err.Error() }
+func (e usageError) Unwrap() error { return e.err }
+
+// markUsageErrors makes every argument and flag error in the command tree a
+// usageError.
+func markUsageErrors(cmd *cobra.Command) {
+	if validate := cmd.Args; validate != nil {
+		cmd.Args = func(c *cobra.Command, args []string) error {
+			if err := validate(c, args); err != nil {
+				return usageError{err}
+			}
+			return nil
+		}
+	}
+	for _, sub := range cmd.Commands() {
+		markUsageErrors(sub)
+	}
+}
+
+// exitCode is apperr.ExitCode plus code 2 for usage errors.
+func exitCode(err error) int {
+	var u usageError
+	if errors.As(err, &u) {
+		return 2
+	}
+	return apperr.ExitCode(err)
+}
 
 // NewRootCmd builds the command tree.
 func NewRootCmd(app *App) *cobra.Command {
@@ -52,6 +85,9 @@ func NewRootCmd(app *App) *cobra.Command {
 		newProtonCmd(app, o),
 		newUpdateCmd(app, o),
 	)
+	markUsageErrors(root)
+	// Sub-commands inherit this.
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	return root
 }
 
@@ -64,7 +100,7 @@ func Main(app *App, args []string) int {
 	// the original did. A buffered channel lets the goroutine finish even if
 	// nobody reads its result.
 	notices := make(chan *selfupdate.Notice, 1)
-	checking := shouldCheckForUpdate(app, args)
+	checking := shouldCheckForUpdate(app, root, args)
 	// Ctrl+C keeps its default behaviour (exit at once) except while a
 	// download runs; see interruptible.
 	ctx := context.Background()
@@ -79,7 +115,7 @@ func Main(app *App, args []string) int {
 	err := root.ExecuteContext(ctx)
 	if err != nil {
 		printError(app, err)
-		return apperr.ExitCode(err)
+		return exitCode(err)
 	}
 
 	if checking {
@@ -110,8 +146,11 @@ func interruptible(ctx context.Context) (context.Context, context.CancelFunc) {
 // shouldCheckForUpdate skips the check for `update` itself, when disabled by
 // STEAMY_NO_UPDATE_CHECK=1, and for development builds, which have no
 // release version to compare against.
-func shouldCheckForUpdate(app *App, args []string) bool {
-	if len(args) > 0 && args[0] == "update" {
+func shouldCheckForUpdate(app *App, root *cobra.Command, args []string) bool {
+	// Resolve the command rather than looking at args[0], so flags before it
+	// (`steamy -v update`) do not hide it. Checking during `update` would
+	// announce the version just installed as new.
+	if cmd, _, err := root.Find(args); err == nil && cmd.Name() == "update" {
 		return false
 	}
 	if app.Getenv("STEAMY_NO_UPDATE_CHECK") == "1" {
