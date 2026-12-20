@@ -43,8 +43,8 @@ lint:
 fmt:
 	golangci-lint fmt ./...
 
-## qa: everything CI should check
-qa: test lint
+## qa: everything CI checks (tests, lint, and the cross-compiled release build)
+qa: test lint build-all
 
 clean:
 	rm -rf bin coverage.out

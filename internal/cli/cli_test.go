@@ -516,6 +516,21 @@ func TestProtonDownloadChecksumMismatch(t *testing.T) {
 	}
 }
 
+func TestProtonDownloadAlreadyInstalledUnderTagName(t *testing.T) {
+	f := newFixture(t)
+	// Older GE tarballs unpack to the bare tag; it must count as installed.
+	tag := "GE-Proton10-25"
+	srv := protonServer(t, tag, protonTarball(t, tag), noChecksumAsset)
+	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
+	f.app.HTTP = srv.Client()
+	if code := f.run("proton", "download"); code != 0 || !strings.Contains(f.out.String(), "already installed") {
+		t.Errorf("exit %d, out %s", code, f.out)
+	}
+	if len(f.runner.ran) != 0 {
+		t.Errorf("tar ran for an installed release: %v", f.runner.ran)
+	}
+}
+
 func TestProtonDownloadWithoutPublishedChecksum(t *testing.T) {
 	f := newFixture(t)
 	tag := "GE-Proton12-6"
@@ -715,6 +730,37 @@ func TestUpdate(t *testing.T) {
 	}
 }
 
+func TestUpdateReplacesSymlinkTarget(t *testing.T) {
+	f := newFixture(t)
+	binary := "#!/bin/sh\nexit 0\n"
+	srv := steamyServer(t, binary)
+	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
+	f.app.HTTP = srv.Client()
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "steamy-real")
+	link := filepath.Join(dir, "steamy")
+	writeFile(t, target, "old")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	f.app.Executable = func() (string, error) { return link, nil }
+	orig := version.Version
+	t.Cleanup(func() { version.Version = orig })
+	version.Version = "v1.0.0"
+
+	if code := f.run("update"); code != 0 {
+		t.Fatalf("exit %d: %s", code, f.err)
+	}
+	if got, _ := os.ReadFile(target); string(got) != binary {
+		t.Errorf("symlink target not replaced: %q", got)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the symlink itself was replaced: %v, %v", info, err)
+	}
+}
+
 func TestUpdateCheckFails(t *testing.T) {
 	f := newFixture(t)
 	srv := httptest.NewServer(http.NotFoundHandler())
@@ -785,6 +831,46 @@ func TestMainShowsUpdateNotice(t *testing.T) {
 	}
 }
 
+func TestSteamInstallFromEnvironment(t *testing.T) {
+	f := newFixture(t)
+	env := map[string]string{"STEAMY_NO_UPDATE_CHECK": "1"}
+	f.app.Getenv = func(k string) string { return env[k] }
+
+	// The fixture only has flatpak Steam, so asking for native fails...
+	env["STEAMY_STEAM_INSTALL"] = "native"
+	if code := f.run("launch", "red", "dead"); code != 2 || !strings.Contains(f.err.String(), "native") {
+		t.Errorf("STEAMY_STEAM_INSTALL=native: exit %d, stderr %s", code, f.err)
+	}
+	// ...--steam overrides the variable...
+	if code := f.run("launch", "--steam", "flatpak", "red", "dead"); code != 0 {
+		t.Errorf("--steam flatpak over env: exit %d, stderr %s", code, f.err)
+	}
+	// ...and a bad value is a usage error.
+	env["STEAMY_STEAM_INSTALL"] = "snap"
+	if code := f.run("launch", "red", "dead"); code != 2 {
+		t.Errorf("STEAMY_STEAM_INSTALL=snap: exit %d, stderr %s", code, f.err)
+	}
+}
+
+func TestExecRunnerProcessRunning(t *testing.T) {
+	if _, err := exec.LookPath("pgrep"); err != nil {
+		t.Skip("pgrep not installed")
+	}
+	r := execRunner{}
+	if running, err := r.ProcessRunning("steamy-no-such-process-xyz"); err != nil || running {
+		t.Errorf("ProcessRunning(missing) = %v, %v; want false, nil", running, err)
+	}
+	// Start a process with a known name and look for it.
+	sleeper := exec.Command("sleep", "30")
+	if err := sleeper.Start(); err != nil {
+		t.Skip("cannot start sleep:", err)
+	}
+	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
+	if running, err := r.ProcessRunning("sleep"); err != nil || !running {
+		t.Errorf("ProcessRunning(sleep) = %v, %v; want true, nil", running, err)
+	}
+}
+
 func TestMainMisc(t *testing.T) {
 	f := newFixture(t)
 	// Usage errors exit 2, like the original's cliffy ValidationError.
@@ -799,7 +885,7 @@ func TestMainMisc(t *testing.T) {
 	if code := f.run("-V"); code != 0 || !strings.Contains(f.out.String(), version.Version) {
 		t.Errorf("-V: exit %d, out %s", code, f.out)
 	}
-	if code := f.run("launch", "--steam", "snap", "x"); code != 1 {
+	if code := f.run("launch", "--steam", "snap", "x"); code != 2 {
 		t.Errorf("bad --steam: exit %d", code)
 	}
 	if code := f.run("launch", "--steam", "native", "x"); code != 2 || !strings.Contains(f.err.String(), "flatpak Steam") {

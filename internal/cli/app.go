@@ -104,7 +104,8 @@ func (a *App) locateSteam(o *options, log *logx.Logger) (steam.Install, error) {
 	}
 	p, err := steam.ParsePreference(pref)
 	if err != nil {
-		return steam.Install{}, err
+		// A bad --steam or STEAMY_STEAM_INSTALL value is a usage error.
+		return steam.Install{}, usageError{err}
 	}
 	in, all, err := steam.Locator{Home: a.Home, RootEnv: a.Getenv("STEAMY_STEAM_ROOT"), Preference: p}.Locate()
 	if err != nil {

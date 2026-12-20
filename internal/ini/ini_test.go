@@ -170,6 +170,13 @@ func TestRemoveKeyInText(t *testing.T) {
 			wantRemoved: 1,
 		},
 		{
+			name:    "only removes the key from the named section",
+			in:      "K=global\n[A]\nK=1\n[B]\nK=2\n",
+			section: "A", key: "K",
+			want:        "K=global\n[A]\n[B]\nK=2\n",
+			wantRemoved: 1,
+		},
+		{
 			name:    "key not found",
 			in:      "[Section]\nOther=1\n",
 			section: "Section", key: "Missing",

@@ -91,6 +91,11 @@ func TestParse(t *testing.T) {
 			want:  map[string]any{"a": map[string]any{"path": `C:\Games\Steam`, "q": `say "hi"`}},
 		},
 		{
+			name:  "unknown escapes are kept as written",
+			input: `"a" { "path" "D:\Program Files\Steam" }`,
+			want:  map[string]any{"a": map[string]any{"path": `D:\Program Files\Steam`}},
+		},
+		{
 			name:  "conditionals are skipped",
 			input: `"a" { "k" "v" [$WIN32] "k2" "v2" }`,
 			want:  map[string]any{"a": map[string]any{"k": "v", "k2": "v2"}},
