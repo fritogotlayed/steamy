@@ -70,6 +70,8 @@ func (a *App) selfUpdate(ctx context.Context, o *options) error {
 		}
 	}
 
+	ctx, stop := interruptible(ctx)
+	defer stop()
 	log.Info("Downloading %s...", rel.TagName)
 	spin := ui.StartSpinner(a.Out, a.IsTerminal, "Downloading")
 	u := selfupdate.Updater{

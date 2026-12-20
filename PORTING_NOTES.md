@@ -48,8 +48,11 @@ Reading ~100 small files takes milliseconds, so the Go version reads them in a
 loop. Goroutines appear where they earn their keep: the background update
 check and the spinner.
 
-**Context for cancellation.** `Ctrl+C` cancels a `context.Context` passed into
-downloads, and deferred cleanups remove temporary files on the way out.
+**Context for cancellation.** While a download runs, `Ctrl+C` cancels a
+`context.Context` passed into it, and deferred cleanups remove temporary files
+on the way out; a second `Ctrl+C` exits at once. Everywhere else `Ctrl+C`
+keeps its default behaviour and exits immediately, since catching the signal
+in code that never checks the context would only swallow it.
 
 ## Native and flatpak Steam
 
@@ -76,8 +79,11 @@ What differs between the two:
 `libraryfolders.vdf` is read in both its current form (numbered blocks with a
 `path` key) and the legacy one (numbered keys whose value is the path).
 Libraries that are not currently present, like an unplugged drive, are
-skipped. Game manifests, game files and Proton prefixes (`compatdata`) are all
-looked up in the library the game is installed in.
+skipped. If the file is empty or corrupt (Steam killed mid-write), steamy warns
+in verbose mode and carries on with the main library alone. Game manifests and
+game files are looked up in the library the game is installed in. Proton
+prefixes (`compatdata`) are looked for there first and then in every other
+library, because Steam does not always move a prefix along with its game.
 
 ## Issues fixed relative to the original
 
@@ -100,7 +106,8 @@ Behaviour changes, each covered by a test:
 5. **`proton download` saved HTTP error pages as tarballs.** It never checked
    the response status. Non-200 responses are errors now.
 6. **Downloads are verified** against the `.sha512sum` GE-Proton publishes for
-   each tarball.
+   each tarball. If a release has none, steamy says it is skipping
+   verification.
 7. **Interrupted extraction left a half-installed Proton**, which then counted
    as "already installed". steamy now extracts into a scratch folder and moves
    the result into place, and deletes the downloaded tarball even on failure.

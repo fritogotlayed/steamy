@@ -45,7 +45,7 @@ make build-all    # all release binaries
 
 Steamy checks for a new release at most once a day and mentions it after a
 command finishes. Set `STEAMY_NO_UPDATE_CHECK=1` to turn this off. Local
-builds report version `dev` and never check.
+builds (`make build`, `go build`) report version `dev` and never check.
 
 ## Usage
 
@@ -113,6 +113,8 @@ internal/release/    GitHub releases client, downloads, Proton asset selection
 internal/selfupdate/ version comparison, update check cache, binary replacement
 internal/ui/         spinner, tables, prompts
 internal/apperr/     user-facing errors and exit codes
+internal/logx/       info/debug logging that honours --verbose
+internal/version/    build metadata injected by the Makefile
 ```
 
 See [PORTING_NOTES.md](PORTING_NOTES.md) for the design decisions behind the

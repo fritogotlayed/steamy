@@ -23,8 +23,10 @@ func (l Library) SteamApps() string { return filepath.Join(l.Path, "steamapps") 
 
 // Libraries returns the install's libraries, the main one first. Libraries
 // listed in libraryfolders.vdf but not currently present (an unmounted drive,
-// say) are skipped.
-func (i Install) Libraries() ([]Library, error) {
+// say) are skipped. If libraryfolders.vdf cannot be read or parsed (Steam
+// was killed mid-write, say), the error goes to warn and only the main
+// library is used, so one bad file does not break every command.
+func (i Install) Libraries(warn func(error)) []Library {
 	paths := []string{i.Root}
 
 	obj, err := vdf.ParseFile(filepath.Join(i.SteamApps(), "libraryfolders.vdf"))
@@ -32,7 +34,7 @@ func (i Install) Libraries() ([]Library, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		// Older or freshly installed Steam: only the main library.
 	case err != nil:
-		return nil, fmt.Errorf("reading library folders: %w", err)
+		warnf(warn, "reading library folders, using only the main library: %w", err)
 	default:
 		paths = append(paths, libraryPaths(obj)...)
 	}
@@ -50,7 +52,7 @@ func (i Install) Libraries() ([]Library, error) {
 		seen[resolved] = true
 		libs = append(libs, Library{Path: resolved})
 	}
-	return libs, nil
+	return libs
 }
 
 // libraryPaths extracts folder paths from libraryfolders.vdf. Two layouts

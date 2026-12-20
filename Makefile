@@ -1,6 +1,7 @@
 # Version metadata is injected at link time (the Go equivalent of the
-# original's scripts/gen-version.ts).
-VERSION ?= $(shell git describe --tags --dirty --always 2>/dev/null || echo dev)
+# original's scripts/gen-version.ts). Local builds are "dev", so they never
+# check for or install releases; the release workflow passes VERSION=<tag>.
+VERSION ?= dev
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILT_AT := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 PKG := github.com/fritogotlayed/steamy/internal/version

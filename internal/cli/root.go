@@ -65,10 +65,9 @@ func Main(app *App, args []string) int {
 	// nobody reads its result.
 	notices := make(chan *selfupdate.Notice, 1)
 	checking := shouldCheckForUpdate(app, args)
-	// Ctrl+C cancels ctx, which aborts downloads cleanly (temp files are
-	// removed by the deferred cleanups in each command).
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
+	// Ctrl+C keeps its default behaviour (exit at once) except while a
+	// download runs; see interruptible.
+	ctx := context.Background()
 	if checking {
 		go func() {
 			c := selfupdate.Checker{Client: app.GitHub, CacheDir: selfupdate.DefaultCacheDir(), Current: version.Version}
@@ -96,6 +95,16 @@ func Main(app *App, args []string) int {
 		}
 	}
 	return 0
+}
+
+// interruptible returns a context that the first Ctrl+C cancels, so a
+// download can stop and remove its temp files. Use it only around code that
+// watches ctx: anywhere else, catching the signal would just swallow it. Once
+// ctx is cancelled, default handling is restored so a second Ctrl+C exits.
+func interruptible(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	context.AfterFunc(ctx, stop)
+	return ctx, stop
 }
 
 // shouldCheckForUpdate skips the check for `update` itself, when disabled by

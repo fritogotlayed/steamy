@@ -129,14 +129,12 @@ func (a *App) loadSteam(o *options, log *logx.Logger) (*steamEnv, error) {
 	if err != nil {
 		return nil, err
 	}
-	libs, err := in.Libraries()
-	if err != nil {
-		return nil, steamReadError(err)
-	}
+	warn := func(err error) { log.Debug("Warning: %v", err) }
+	libs := in.Libraries(warn)
 	for _, l := range libs {
 		log.Debug("Library: %s", l.Path)
 	}
-	apps, err := steam.ScanApps(libs, func(err error) { log.Debug("Warning: %v", err) })
+	apps, err := steam.ScanApps(libs, warn)
 	if err != nil {
 		return nil, steamReadError(err)
 	}

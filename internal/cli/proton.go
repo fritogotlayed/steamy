@@ -230,6 +230,12 @@ func (a *App) protonDownload(ctx context.Context, o *options) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	// From here on Ctrl+C cancels the download and checksum fetch cleanly.
+	// tar gets the signal too and stops, and extractInto removes its scratch
+	// directory.
+	ctx, stop := interruptible(ctx)
+	defer stop()
+
 	tmp, err := os.CreateTemp(dir, ".steamy-download-*.tar.gz")
 	if err != nil {
 		return err
@@ -303,7 +309,8 @@ func (a *App) extractInto(tarball, dir string) error {
 func (a *App) verifyChecksum(ctx context.Context, rel *release.Release, asset release.Asset, sum string, log *logx.Logger) error {
 	sumAsset, ok := rel.FindAsset(release.ChecksumAssetName(asset.Name))
 	if !ok {
-		log.Debug("No checksum published for %s; skipping verification.", asset.Name)
+		// Say so plainly: the user should know the download was not checked.
+		log.Info("No checksum published for %s; skipping verification.", asset.Name)
 		return nil
 	}
 	want, err := release.FetchChecksum(ctx, a.HTTP, sumAsset.BrowserDownloadURL)

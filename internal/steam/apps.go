@@ -118,17 +118,17 @@ func FindByID(apps []App, appID string) (App, bool) {
 	return App{}, false
 }
 
-// FindCompatData returns the Proton prefix directory for appID. Prefixes live
-// in the library the game is installed in, so a known app answers directly;
-// otherwise every library is checked. It returns fs.ErrNotExist when no
-// library has one.
+// FindCompatData returns the Proton prefix directory for appID. Prefixes
+// usually live in the library the game is installed in, so that is checked
+// first. Steam does not always move the prefix with the game, so every library
+// is checked after that (the main library first). It returns fs.ErrNotExist
+// when no library has one.
 func FindCompatData(libs []Library, apps []App, appID string) (string, error) {
 	if app, ok := FindByID(apps, appID); ok {
 		p := app.CompatDataPath()
-		if _, err := os.Stat(p); err != nil {
-			return p, err
+		if info, err := os.Stat(p); err == nil && info.IsDir() {
+			return p, nil
 		}
-		return p, nil
 	}
 	for _, lib := range libs {
 		p := filepath.Join(lib.SteamApps(), "compatdata", appID)

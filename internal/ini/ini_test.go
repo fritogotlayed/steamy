@@ -56,6 +56,13 @@ func TestSetKeyInText(t *testing.T) {
 		},
 		// Additional coverage.
 		{
+			name:    "updates every occurrence of a repeated key in the section",
+			in:      "[A]\nK=1\nK=2\n[B]\nK=3\n",
+			section: "A", key: "K", value: "9",
+			want:    "[A]\nK=9\nK=9\n[B]\nK=3\n",
+			wantRes: Result{Updated: 2},
+		},
+		{
 			name:    "section and key match case-insensitively, original casing kept",
 			in:      "[settings]\nvideo.antialiasingmethod = 1\n",
 			section: "Settings", key: "Video.AntiAliasingMethod", value: "0",

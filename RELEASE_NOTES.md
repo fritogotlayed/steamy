@@ -26,7 +26,8 @@ Commands, flags, aliases and exit codes are the same, with these changes:
   the one Steam last ran from is used; choose with `--steam native|flatpak` or
   `STEAMY_STEAM_INSTALL`, or point `STEAMY_STEAM_ROOT` at a custom location.
 - Games are found in every Steam library, not only the main one.
-- `proton download` verifies the download against GE-Proton's sha512 checksum.
+- `proton download` verifies the download against GE-Proton's sha512 checksum
+  (and says so when a release publishes none).
 - Releases include a `SHA256SUMS` file.
 
 **Changed**

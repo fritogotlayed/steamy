@@ -378,6 +378,12 @@ func protonTarball(t *testing.T, dir string) []byte {
 	return buf.Bytes()
 }
 
+// Special checksum values for protonServer.
+const (
+	noChecksumAsset = ""    // the release publishes no .sha512sum
+	checksumMissing = "404" // the .sha512sum asset is listed but returns 404
+)
+
 func protonServer(t *testing.T, tag string, tarball []byte, checksum string) *httptest.Server {
 	t.Helper()
 	arch := release.HostArch()
@@ -386,13 +392,20 @@ func protonServer(t *testing.T, tag string, tarball []byte, checksum string) *ht
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/GloriousEggroll/proton-ge-custom/releases":
+			sumAsset := ""
+			if checksum != noChecksumAsset {
+				sumAsset = fmt.Sprintf(`,{"name":"%s.sha512sum","browser_download_url":"%s/dl/sum"}`, name, srv.URL)
+			}
 			fmt.Fprintf(w, `[{"tag_name":%q,"published_at":"2026-12-01T00:00:00Z","html_url":"x","assets":[
-				{"name":"%s.tar.gz","browser_download_url":"%s/dl/tarball","size":%d},
-				{"name":"%s.sha512sum","browser_download_url":"%s/dl/sum"}]}]`,
-				tag, name, srv.URL, len(tarball), name, srv.URL)
+				{"name":"%s.tar.gz","browser_download_url":"%s/dl/tarball","size":%d}%s]}]`,
+				tag, name, srv.URL, len(tarball), sumAsset)
 		case "/dl/tarball":
 			_, _ = w.Write(tarball)
 		case "/dl/sum":
+			if checksum == checksumMissing {
+				http.NotFound(w, r)
+				return
+			}
 			fmt.Fprintf(w, "%s  %s.tar.gz\n", checksum, name)
 		default:
 			http.NotFound(w, r)
@@ -448,6 +461,73 @@ func TestProtonDownloadChecksumMismatch(t *testing.T) {
 	}
 }
 
+func TestProtonDownloadWithoutPublishedChecksum(t *testing.T) {
+	f := newFixture(t)
+	tag := "GE-Proton12-6"
+	dir := tag + "-" + release.HostArch()
+	srv := protonServer(t, tag, protonTarball(t, dir), noChecksumAsset)
+	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
+	f.app.HTTP = srv.Client()
+
+	// Older GE releases have no checksum file: install without verifying.
+	if code := f.run("proton", "download"); code != 0 {
+		t.Fatalf("exit %d: %s", code, f.err)
+	}
+	if !strings.Contains(f.out.String(), "skipping verification") {
+		t.Errorf("expected a note about skipped verification: %s", f.out)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "compatibilitytools.d", dir, "proton")); err != nil {
+		t.Errorf("not extracted: %v", err)
+	}
+}
+
+func TestProtonDownloadChecksumFetchFails(t *testing.T) {
+	f := newFixture(t)
+	tag := "GE-Proton12-7"
+	srv := protonServer(t, tag, protonTarball(t, tag), checksumMissing)
+	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
+	f.app.HTTP = srv.Client()
+
+	if code := f.run("proton", "download"); code != 6 || !strings.Contains(f.err.String(), "Could not fetch the checksum") {
+		t.Fatalf("exit %d, stderr %s", code, f.err)
+	}
+	if len(f.runner.ran) != 0 {
+		t.Errorf("tar ran on an unverified download: %v", f.runner.ran)
+	}
+}
+
+func TestProtonDownloadRefusesToOverwrite(t *testing.T) {
+	f := newFixture(t)
+	tag := "GE-Proton12-8"
+	// The tarball unpacks to a directory that already exists but is not
+	// recognised as this release (a hand-made folder, say).
+	existing := "MyCustomProton"
+	tarball := protonTarball(t, existing)
+	sum := sha512.Sum512(tarball)
+	srv := protonServer(t, tag, tarball, hex.EncodeToString(sum[:]))
+	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
+	f.app.HTTP = srv.Client()
+	tools := filepath.Join(f.root, "compatibilitytools.d")
+	marker := filepath.Join(tools, existing, "keep-me")
+	writeFile(t, marker, "mine")
+
+	if code := f.run("proton", "download"); code == 0 || !strings.Contains(f.err.String(), "already exists") {
+		t.Fatalf("exit %d, stderr %s", code, f.err)
+	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "mine" {
+		t.Errorf("existing directory changed: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(tools, existing, "proton")); err == nil {
+		t.Error("tarball contents were written into the existing directory")
+	}
+	entries, _ := os.ReadDir(tools)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".steamy-") {
+			t.Errorf("temporary file left behind: %s", e.Name())
+		}
+	}
+}
+
 func TestProtonDownloadBrokenTarballLeavesNothing(t *testing.T) {
 	f := newFixture(t)
 	tag := "GE-Proton12-4"
@@ -486,9 +566,9 @@ func TestProtonDownloadIntoFreshInstall(t *testing.T) {
 	}
 }
 
-func TestUpdate(t *testing.T) {
-	f := newFixture(t)
-	binary := "#!/bin/sh\nexit 0\n"
+// steamyServer serves a fake steamy release v9.0.0 whose binary is body.
+func steamyServer(t *testing.T, body string) *httptest.Server {
+	t.Helper()
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -497,10 +577,17 @@ func TestUpdate(t *testing.T) {
 				{"name":"steamy-linux-x86_64","browser_download_url":"%[1]s/bin"},
 				{"name":"steamy-linux-arm64","browser_download_url":"%[1]s/bin"}]}`, srv.URL)
 		case "/bin":
-			fmt.Fprint(w, binary)
+			fmt.Fprint(w, body)
 		}
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestUpdate(t *testing.T) {
+	f := newFixture(t)
+	binary := "#!/bin/sh\nexit 0\n"
+	srv := steamyServer(t, binary)
 	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
 	f.app.HTTP = srv.Client()
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -529,6 +616,65 @@ func TestUpdate(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(exe); string(got) != binary {
 		t.Errorf("binary not replaced: %q", got)
+	}
+}
+
+func TestUpdateSourceBuildAsksFirst(t *testing.T) {
+	f := newFixture(t)
+	binary := "#!/bin/sh\nexit 0\n"
+	srv := steamyServer(t, binary)
+	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
+	f.app.HTTP = srv.Client()
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	// A binary inside a source checkout (go.mod and .git next to bin/).
+	repo := t.TempDir()
+	writeFile(t, filepath.Join(repo, "go.mod"), "module x\n")
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(repo, "bin", "steamy")
+	writeFile(t, exe, "old")
+	f.app.Executable = func() (string, error) { return exe, nil }
+	orig := version.Version
+	t.Cleanup(func() { version.Version = orig })
+	version.Version = "v1.0.0"
+
+	f.prompt.confirm = false
+	if code := f.run("update"); code != 0 || !strings.Contains(f.out.String(), "Update cancelled.") {
+		t.Errorf("declined: exit %d, out %s", code, f.out)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "old" {
+		t.Errorf("binary replaced after declining: %q", got)
+	}
+
+	f.prompt.confirm = true
+	if code := f.run("update"); code != 0 {
+		t.Fatalf("accepted: exit %d, %s", code, f.err)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != binary {
+		t.Errorf("binary not replaced after accepting: %q", got)
+	}
+}
+
+func TestMainShowsUpdateNotice(t *testing.T) {
+	f := newFixture(t)
+	srv := steamyServer(t, "")
+	f.app.GitHub = &release.Client{HTTP: srv.Client(), BaseURL: srv.URL}
+	f.app.Getenv = func(string) string { return "" } // update check on
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	orig := version.Version
+	t.Cleanup(func() { version.Version = orig })
+	version.Version = "v1.0.0"
+
+	if code := f.run("proton", "list"); code != 0 {
+		t.Fatalf("exit %d: %s", code, f.err)
+	}
+	if !strings.Contains(f.err.String(), "A new version of steamy is available: v1.0.0 -> v9.0.0") {
+		t.Errorf("no update notice on stderr: %s", f.err)
+	}
+	if strings.Contains(f.out.String(), "new version") {
+		t.Errorf("notice must go to stderr, not stdout: %s", f.out)
 	}
 }
 

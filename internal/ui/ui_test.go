@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -49,11 +50,22 @@ func (b *lockedBuffer) String() string {
 func TestSpinnerTerminal(t *testing.T) {
 	var buf lockedBuffer
 	s := StartSpinner(&buf, true, "Downloading")
+	// Progress callbacks call SetText from another goroutine while the
+	// spinner draws; the race detector checks that this is safe.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 20 {
+			s.SetText(fmt.Sprintf("Downloading %d MB", i))
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	<-done
 	time.Sleep(150 * time.Millisecond)
 	s.Stop()
 	s.Stop()
 	out := buf.String()
-	if !strings.Contains(out, "Downloading") || !strings.HasSuffix(out, "\x1b[?25h") {
+	if !strings.Contains(out, "Downloading 19 MB") || !strings.HasSuffix(out, "\x1b[?25h") {
 		t.Errorf("unexpected spinner output %q", out)
 	}
 }

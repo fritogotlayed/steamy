@@ -199,10 +199,7 @@ func fakeSteam(t *testing.T) (Install, string) {
 
 func TestLibraries(t *testing.T) {
 	in, lib2 := fakeSteam(t)
-	libs, err := in.Libraries()
-	if err != nil {
-		t.Fatal(err)
-	}
+	libs := in.Libraries(nil)
 	want := []Library{{Path: in.Root}, {Path: lib2}}
 	if !reflect.DeepEqual(libs, want) {
 		t.Errorf("Libraries() = %+v, want %+v", libs, want)
@@ -217,25 +214,40 @@ func TestLibrariesLegacyFormatAndMissingFile(t *testing.T) {
 	mkdir(t, filepath.Join(other, "steamapps"))
 	in := Install{Root: resolved(t, root)}
 
-	libs, err := in.Libraries()
-	if err != nil || len(libs) != 1 {
-		t.Fatalf("Libraries() without libraryfolders.vdf = %+v, %v", libs, err)
+	libs := in.Libraries(nil)
+	if len(libs) != 1 {
+		t.Fatalf("Libraries() without libraryfolders.vdf = %+v", libs)
 	}
 
 	write(t, filepath.Join(root, "steamapps", "libraryfolders.vdf"),
 		`"LibraryFolders" { "TimeNextStatsReport" "123" "contentstatsid" "-1" "1" "`+other+`" }`)
-	libs, err = in.Libraries()
-	if err != nil {
-		t.Fatal(err)
-	}
+	libs = in.Libraries(nil)
 	if len(libs) != 2 || libs[1].Path != resolved(t, other) {
 		t.Errorf("Libraries() legacy = %+v", libs)
 	}
 }
 
+func TestLibrariesCorruptFileFallsBackToMainLibrary(t *testing.T) {
+	for name, body := range map[string]string{"empty": "", "truncated": `"libraryfolders" { "0" { "path"`} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "Steam")
+			write(t, filepath.Join(root, "steamapps", "libraryfolders.vdf"), body)
+			in := Install{Root: resolved(t, root)}
+			var warnings []error
+			libs := in.Libraries(func(err error) { warnings = append(warnings, err) })
+			if want := []Library{{Path: in.Root}}; !reflect.DeepEqual(libs, want) {
+				t.Errorf("Libraries() = %+v, want %+v", libs, want)
+			}
+			if len(warnings) != 1 {
+				t.Errorf("warnings = %v, want one about libraryfolders.vdf", warnings)
+			}
+		})
+	}
+}
+
 func TestScanAppsAcrossLibraries(t *testing.T) {
 	in, lib2 := fakeSteam(t)
-	libs, _ := in.Libraries()
+	libs := in.Libraries(nil)
 	var warnings []error
 	apps, err := ScanApps(libs, func(err error) { warnings = append(warnings, err) })
 	if err != nil {
@@ -256,6 +268,41 @@ func TestScanAppsAcrossLibraries(t *testing.T) {
 	}
 	if want := filepath.Join(lib2, "steamapps", "compatdata", "427410"); af.CompatDataPath() != want {
 		t.Errorf("CompatDataPath() = %s, want %s", af.CompatDataPath(), want)
+	}
+}
+
+func TestScanAppsSkipsMissingSecondaryLibrary(t *testing.T) {
+	in, _ := fakeSteam(t)
+	libs := []Library{{Path: in.Root}, {Path: filepath.Join(t.TempDir(), "gone")}}
+	var warnings []error
+	apps, err := ScanApps(libs, func(err error) { warnings = append(warnings, err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := FindByID(apps, "1174180"); !ok || len(apps) != 1 {
+		t.Errorf("ScanApps() = %+v, want only the main library's app", apps)
+	}
+	// One for the corrupt manifest, one for the missing library.
+	if len(warnings) != 2 {
+		t.Errorf("warnings = %v, want 2", warnings)
+	}
+}
+
+func TestScanAppsFirstLibraryWins(t *testing.T) {
+	in, lib2 := fakeSteam(t)
+	write(t, filepath.Join(in.Root, "steamapps", "appmanifest_427410.acf"), manifest("427410", "Abiotic Factor", "AF-main"))
+	apps, err := ScanApps(in.Libraries(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []App
+	for _, a := range apps {
+		if a.AppID == "427410" {
+			found = append(found, a)
+		}
+	}
+	if len(found) != 1 || found[0].Library.Path != in.Root || found[0].InstallDir != "AF-main" {
+		t.Errorf("apps for 427410 = %+v, want one from the main library (not %s)", found, lib2)
 	}
 }
 
@@ -292,7 +339,7 @@ func TestMatchByName(t *testing.T) {
 
 func TestFindCompatData(t *testing.T) {
 	in, lib2 := fakeSteam(t)
-	libs, _ := in.Libraries()
+	libs := in.Libraries(nil)
 	apps, _ := ScanApps(libs, nil)
 	mkdir(t, filepath.Join(lib2, "steamapps", "compatdata", "427410"))
 	mkdir(t, filepath.Join(lib2, "steamapps", "compatdata", "555"))
@@ -305,6 +352,16 @@ func TestFindCompatData(t *testing.T) {
 		t.Errorf("FindCompatData(unknown) = %s, %v", p, err)
 	}
 	if _, err := FindCompatData(libs, apps, "1174180"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("FindCompatData(no prefix) error = %v, want ErrNotExist", err)
+	}
+	// Installed in the main library, but Steam kept its prefix in another one.
+	mkdir(t, filepath.Join(lib2, "steamapps", "compatdata", "1174180"))
+	if p, err := FindCompatData(libs, apps, "1174180"); err != nil || p != filepath.Join(lib2, "steamapps", "compatdata", "1174180") {
+		t.Errorf("FindCompatData(prefix in other library) = %s, %v", p, err)
+	}
+	// A file where the prefix directory should be does not count.
+	write(t, filepath.Join(in.Root, "steamapps", "compatdata", "777"), "")
+	if _, err := FindCompatData(libs, apps, "777"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("FindCompatData(no prefix) error = %v, want ErrNotExist", err)
 	}
 }

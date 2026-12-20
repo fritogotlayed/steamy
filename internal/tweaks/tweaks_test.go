@@ -209,6 +209,17 @@ func TestAbioticMenu(t *testing.T) {
 		t.Fatalf("no prefix: err = %v, want GameNotFound", err)
 	}
 
+	// A compatdata folder without pfx is not a usable prefix either.
+	if err := os.MkdirAll(compat, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := AbioticFactor(env, app); apperr.ExitCode(err) != 5 {
+		t.Fatalf("no pfx: err = %v, want GameNotFound", err)
+	}
+	if _, err := os.Stat(AbioticSettingsPath(compat)); err == nil {
+		t.Fatal("Settings.ini was created without a prefix")
+	}
+
 	if err := os.MkdirAll(filepath.Join(compat, "pfx"), 0o755); err != nil {
 		t.Fatal(err)
 	}
